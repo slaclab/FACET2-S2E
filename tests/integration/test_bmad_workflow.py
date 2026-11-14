@@ -442,6 +442,32 @@ class TestBC20SextupoleTune:
             assert tao.ele_gen_attribs(name)["X_OFFSET"] == pytest.approx(dx)
         assert tao.beam_init(0)["position_file"] == beam_file and tao.tao_global()["track_type"] == track_type
 
+    @pytest.mark.slow
+    def test_tune_xy_centres_y_offsets(self, tao, s2e_root):
+        """planes="xy" fits the y offsets too. A 1 mm y offset of S2EL (a skew quadrupole at large eta_x) makes
+        vertical dispersion; the x-only tune keeps it, the xy tune removes it."""
+        np.random.seed(1)
+        path = f"{s2e_root}/temp_beam/bc20_tune_xy"
+        p = 0.99*P0C(tao, "BEGBC20")
+        qs.make_simple_bunch_standalone(N=400, meanPzMeV=p*1e-6, moments=[30e-6, 3e-6, 30e-6, 3e-6, 50e-6, 0.01*p],
+                                        charge=1.6e-9, save_path=path)
+        tao.cmd("set ele S2EL Y_OFFSET = 1e-3")
+        try:
+            beam = ParticleGroup(path + ".h5")
+            only_x = qs.tune_bc20_sextupole_offsets(tao, beam=beam, n_particles=400)
+            assert "y_offsets_m" not in only_x and tao.ele_gen_attribs("S2EL")["Y_OFFSET"] == pytest.approx(1e-3)
+            xy = qs.tune_bc20_sextupole_offsets(tao, beam=beam, n_particles=400, planes="xy")
+            assert set(xy["x_offsets_m"]) == set(xy["y_offsets_m"]) == set(qs.BC20_TUNE_SEXTUPOLES)
+            assert xy["eps_n_after"][1] < 0.5*only_x["eps_n_after"][1]
+            assert xy["eps_n_after"][0] < 0.7*xy["eps_n_before"][0]
+            for name, dy in xy["y_offsets_m"].items():
+                assert abs(dy) <= 2e-3 + 1e-12
+                assert tao.ele_gen_attribs(name)["Y_OFFSET"] == pytest.approx(dy)
+        finally:
+            for name in qs.BC20_TUNE_SEXTUPOLES:
+                tao.cmd(f"set ele {name} X_OFFSET = 0")
+                tao.cmd(f"set ele {name} Y_OFFSET = 0")
+
 
 class TestGetTaoFromExperiment:
     @pytest.mark.slow

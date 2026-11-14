@@ -147,7 +147,8 @@ def get_tao_from_experiment(experiment="", scan_number="", date="", start='L0AFE
     of the W-chicane sextupoles are fitted within +-2 mm to minimize the projected emittances after BC20
     (tune_bc20_sextupole_offsets), as the operators tune the dispersion with the movers. The fitted offsets replace
     the DAQ mover readbacks (daq_sextupole_offsets). A dict is passed to tune_bc20_sextupole_offsets as keyword
-    arguments (e.g. {"max_offset": 4e-3}). The result is stored in tao.bc20_tune_result.
+    arguments (e.g. {"max_offset": 4e-3}; {"planes": "xy"} also fits the y offsets, whose mover zero is unknown too,
+    instead of keeping the DAQ y readbacks). The result is stored in tao.bc20_tune_result.
 
     keep_magnet_fields: if True (default), the fields of the quads, sextupoles and correctors are fixed (Bmad
     field_master = T, see fixMagnetFields) once they are set (DAQ readbacks or lattice config, then l2_match), so that the

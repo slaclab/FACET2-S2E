@@ -165,21 +165,35 @@ BC20_TUNE_SEXTUPOLES = ("S1EL", "S2EL", "S2ER", "S1ER")
 
 
 def tune_bc20_sextupole_offsets(tao, beam=None, max_offset=2e-3, start="BEGBC20", target="ENDBC20",
-                                sextupoles=BC20_TUNE_SEXTUPOLES, n_particles=2000, seed=0, verbose=False):
+                                sextupoles=BC20_TUNE_SEXTUPOLES, planes="x", n_particles=2000, seed=0, verbose=False):
     '''
-    Fit the x offsets of the W-chicane sextupoles (within +-max_offset of zero) to minimize the projected normalized
+    Fit the offsets of the W-chicane sextupoles (within +-max_offset of zero) to minimize the projected normalized
     emittances at `target` (eps_nx^2 + eps_ny^2), as the operators tune the dispersion after BC20 with the sextupole
     movers. The mover zero is unknown, so the offsets are a tuning knob; operators move them by up to ~2 mm.
-    Offsets feed down quadrupole and dipole fields, so they cancel the residual dispersion of the chicane for the
-    actual beam (energy spread, chirp, and the beam energy relative to P0C).
+
+    planes: "x" (default), "y" or "xy": the offsets that are fitted. The others keep their current values (after the
+    loader: the DAQ mover readbacks, daq_sextupole_offsets).
+    - x offsets feed down quadrupole and dipole fields, so they cancel the residual dispersion of the chicane for the
+      actual beam (energy spread, chirp, and the beam energy relative to P0C).
+    - y offsets feed down skew quadrupole fields. At the large horizontal dispersion of the sextupoles these make
+      vertical dispersion and x-y coupling. Without another vertical error in the lattice (orbit, rolls) the y fit
+      returns small offsets (sextupoles nearly centred; within 0.12 mm for E300_16599), i.e. it removes what the DAQ
+      y readbacks would make. The objective can trade eps_nx against eps_ny through the coupling, which matters
+      when eps_nx >> eps_ny and few particles are tracked.
+    - "xy" fits both at once: twice the knobs, so about twice the trials per L-BFGS-B step (E300_16599, 2000
+      particles: 434 trials in 107 s, against 182 in 45 s for "x").
 
     beam: ParticleGroup at `start`; default: the beam that Tao saved at `start` in the last tracking.
     A random subset of n_particles is tracked from `start` to `target` without collective effects or ISR for each
     trial offset set (L-BFGS-B from zero offsets, so the fit finds the smallest offsets that work).
     The beam_init, track range, track type and bmad_com settings of Tao are restored afterwards; the fitted offsets
     are left set.
-    Returns {"x_offsets_m": {name: offset}, "eps_n_before": (x, y), "eps_n_after": (x, y), "n_evaluations": n}.
+    Returns {"x_offsets_m": {name: offset} (if x is fitted), "y_offsets_m": {name: offset} (if y is fitted),
+    "eps_n_before": (x, y) (all fitted offsets zero), "eps_n_after": (x, y), "n_evaluations": n, "converged": bool}.
     '''
+    if planes not in ("x", "y", "xy"):
+        raise ValueError(f'planes must be "x", "y" or "xy", not {planes!r}')
+    knobs = [(name, p) for p in planes for name in sextupoles]
     P = beam if beam is not None else getBeamAtElement(tao, start, tToZ=False)
     P = P[P.status == 1]
     if len(P) > n_particles:
@@ -203,10 +217,10 @@ def tune_bc20_sextupole_offsets(tao, beam=None, max_offset=2e-3, start="BEGBC20"
         tao.cmd("set global track_type = beam")
         n_eval = [0]
 
-        def emittances(dx):
+        def emittances(d):
             tao.cmd("set global lattice_calc_on = F")      # one retracking per trial, not one per magnet
-            for name, x in zip(sextupoles, dx):
-                tao.cmd(f"set ele {name} X_OFFSET = {x}")
+            for (name, p), v in zip(knobs, d):
+                tao.cmd(f"set ele {name} {p.upper()}_OFFSET = {v}")
             tao.cmd("set global lattice_calc_on = T")
             n_eval[0] += 1
             alive = np.array(tao.bunch1(target, "state")) == 1
@@ -214,9 +228,9 @@ def tune_bc20_sextupole_offsets(tao, beam=None, max_offset=2e-3, start="BEGBC20"
             emit = lambda u, pu: np.sqrt(np.linalg.det(np.cov(u, pu/(1 + c["pz"]))))
             return gamma*emit(c["x"], c["px"]), gamma*emit(c["y"], c["py"])
 
-        before = emittances(np.zeros(len(sextupoles)))
-        fit = minimize(lambda dx: 1e12*sum(e**2 for e in emittances(dx)), np.zeros(len(sextupoles)), method="L-BFGS-B",
-                       bounds=[(-max_offset, max_offset)]*len(sextupoles), options={"eps": 2e-6, "maxiter": 60})
+        before = emittances(np.zeros(len(knobs)))
+        fit = minimize(lambda d: 1e12*sum(e**2 for e in emittances(d)), np.zeros(len(knobs)), method="L-BFGS-B",
+                       bounds=[(-max_offset, max_offset)]*len(knobs), options={"eps": 2e-6, "maxiter": 60})
         after = emittances(fit.x)
     finally:
         tao.cmd("set global track_type = single")
@@ -227,12 +241,15 @@ def tune_bc20_sextupole_offsets(tao, beam=None, max_offset=2e-3, start="BEGBC20"
         tao.cmd(f"set beam_init track_end = {saved_range['track_end'] or 'END'}")
         if os.path.isfile(beam_file):
             os.remove(beam_file)
-    result = {"x_offsets_m": {name: float(x) for name, x in zip(sextupoles, fit.x)},
-              "eps_n_before": tuple(map(float, before)), "eps_n_after": tuple(map(float, after)), "n_evaluations": n_eval[0]}
+    result = {f"{p}_offsets_m": {name: float(v) for (name, q), v in zip(knobs, fit.x) if q == p} for p in planes}
+    result.update({"eps_n_before": tuple(map(float, before)), "eps_n_after": tuple(map(float, after)),
+                   "n_evaluations": n_eval[0], "converged": bool(fit.success)})
     if verbose:
+        offsets = "; ".join(f"{p} offsets [mm] { {k: round(v*1e3, 3) for k, v in result[f'{p}_offsets_m'].items()} }"
+                            for p in planes)
         print(f"BC20 sextupole tuning (+-{max_offset*1e3:.1f} mm): eps_nx/ny at {target} "
-              f"{before[0]*1e6:.1f}/{before[1]*1e6:.1f} -> {after[0]*1e6:.1f}/{after[1]*1e6:.1f} um; "
-              f"x offsets [mm] { {k: round(v*1e3, 3) for k, v in result['x_offsets_m'].items()} }")
+              f"{before[0]*1e6:.1f}/{before[1]*1e6:.1f} -> {after[0]*1e6:.1f}/{after[1]*1e6:.1f} um; {offsets}; "
+              f"{n_eval[0]} trials")
     if any(abs(x) > 0.999*max_offset for x in fit.x):
         print(f"Note: BC20 sextupole tuning reached the {max_offset*1e3:.1f} mm limit")
     return result
