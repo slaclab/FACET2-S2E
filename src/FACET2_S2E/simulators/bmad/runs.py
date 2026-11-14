@@ -109,8 +109,17 @@ def _propagate_twiss(tao, start, end, twiss):
     return out
 
 
-# Quads that the DAQ does not record (SLC magnets), used by the lattice designers to match into L2 ("BC14E" in f2_elec.lat.bmad)
+# Quads that the older DAQ lists do not record (SLC magnets; the extended DAQ of 2026-11 records them), used by the
+# lattice designers to match into L2 ("BC14E" in f2_elec.lat.bmad)
 L2_MATCH_QUADS = ["Q11401", "Q11501", "Q11601", "Q11701", "Q11801", "Q11901", "Q12201", "Q12301", "Q12401"]
+
+
+def l2_mismatch(tao, target="LI13BEG", golden=GOLDEN_TWISS_PR10571):
+    '''BMAG (x, y) at `target` of the golden injector Twiss (at golden["location"]) propagated through the loaded
+    optics, against the design Twiss there.'''
+    d = tao.ele_twiss(target, which="design")
+    bx, ax, by, ay = _propagate_twiss(tao, golden["location"], target, golden)
+    return (float(calcBMAG(d["beta_a"], d["alpha_a"], bx, ax)), float(calcBMAG(d["beta_b"], d["alpha_b"], by, ay)))
 
 
 def l2_virtual_match(tao, quads=L2_MATCH_QUADS, target="LI13BEG", golden=GOLDEN_TWISS_PR10571, regularization=1.0,

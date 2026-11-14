@@ -21,7 +21,7 @@ from .lattice.linac import setLinacPhase, setLinacGradientAuto, matchStringWrapp
 from .lattice.set_lattice import setQuadkG, setSextkG, fixMagnetFields
 from .core import initializeTao, trackBeam
 from .energy import save_dipoles, treat_dipoles
-from .runs import set_beam, tune_bc20_sextupole_offsets, twiss_match_beam, set_lattice_twiss, golden_twiss_targets, GOLDEN_TWISS_PR10571, l2_virtual_match, edit_energy_based_on_beam_all, run_initialized_sim_edit_bunch_energy, run_initialized_sim_edit_lattice_energy_for_dipoles, run_initialized_sim
+from .runs import set_beam, tune_bc20_sextupole_offsets, twiss_match_beam, set_lattice_twiss, golden_twiss_targets, GOLDEN_TWISS_PR10571, l2_virtual_match, l2_mismatch, edit_energy_based_on_beam_all, run_initialized_sim_edit_bunch_energy, run_initialized_sim_edit_lattice_energy_for_dipoles, run_initialized_sim
 
 
 ## Initialize and run a simulation
@@ -48,7 +48,7 @@ def get_tao_from_experiment(experiment="", scan_number="", date="", start='L0AFE
                             desired_beam_energies_for_the_feedback=None, desired_P0Cs_MeV=[None,None,None,None], grid_size=[32,32,32], lsc_method="slice", csr_method="1_dim", n_bin=32,
                             edited_bunch_energy_at_checkpoints_MeV=[None, None, None, None], beam_edits=True, twiss_match="auto", l0a_energy_MeV="quads", l2_match="auto",
                             daq_sextupole_offsets=True, keep_magnet_fields=True, bc20_sextupole_tune="auto", twiss_match_lattice=True,
-                            n_rf_steps=100):
+                            n_rf_steps=100, daq_linac_quads=True, rf_amplitude="auto", rf_on_off="auto"):
     '''
     experiment: "BEAMPHYS" is an example.
     scan_number: DAQ scan number. "14438" is an example.
@@ -134,8 +134,18 @@ def get_tao_from_experiment(experiment="", scan_number="", date="", start='L0AFE
     daq_sextupole_offsets: apply the W-chicane sextupole mover readbacks (SIOC:SYS1:ML00:AO5x2) as sextupole offsets.
     False: sextupoles centred (strengths still from the DAQ).
 
+    daq_linac_quads: if True (default) and the DAQ records the linac quads (extended DAQ from 2026-11:
+    nonBSA_List_LINAC_QUADS = Q11401-Q19801, nonBSA_List_S14 = the BC14 quads), they are set to their BACT
+    readbacks (set_daq_linac_quads; result in tao.daq_linac_quads) and l2_match="auto" does no L2 match. The BMAG of
+    the golden injector Twiss at LI13BEG is then in tao.daq_linac_quads["bmag_LI13BEG"] (TEST_19587: 13.0/2.0; the
+    recorded quads did not match the golden beam into L2 on 2026-05-24 either). The same DAQs record the BC14 bends,
+    which then set the BC14 dipole energy (else 4500 MeV).
+    rf_amplitude, rf_on_off: the L2/L3 klystron amplitude ("ENLD", "AMPL") and on/off rule ("ONBEAM", "AMPL") of
+    set_linac_rf_per_klystron; "auto" (default) uses ENLD and the on-beam status (ONBEAM10, else TACT) when the
+    extended DAQ has them. Older DAQs: AMPL, and on = AMPL > 0.
+
     l2_match: "auto" (default): True if the DAQ magnets are loaded (experiment and scan_number given, and not
-    edit_only_energy_from_exp), False otherwise.
+    edit_only_energy_from_exp) and the DAQ does not record the linac quads (see daq_linac_quads), False otherwise.
     If True, run l2_virtual_match after the DAQ settings are loaded: the quads that the DAQ does not record
     (Q11401-Q12401) are refit so that the golden injector Twiss arrive in L2 (LI13BEG) with the design Twiss.
     The DAQ L2 matching quads (QM11358/62/93) alone leave BMAG ~4.6/5.4 in L2 for BEAMPHYS 14438. A dict is passed
@@ -177,10 +187,12 @@ def get_tao_from_experiment(experiment="", scan_number="", date="", start='L0AFE
         ds = DATASET("", experiment, scan_number, pathfull = daq_scan_path(experiment, date, daq_root))
         # check if magnets data is not needed. Dogleg energy is always 125 MeV (maybe need to change to the mean of 'BEND_IN10_661_BDES' and 'BEND_IN10_751_BDES' (they are in GeV), so that the magnet strengths are actually correct)
         if edit_only_energy_from_exp:
-            tao = edit_energy_tao_based_on_experiment_database(tao, ds, l0a_energy_MeV=l0a_energy_MeV)
+            tao = edit_energy_tao_based_on_experiment_database(tao, ds, l0a_energy_MeV=l0a_energy_MeV,
+                                                               rf_amplitude=rf_amplitude, rf_on_off=rf_on_off)
         else:
             tao = edit_tao_based_on_experiment_database(tao, ds, correctors_coef=correctors_coef, correctors_from_beg=correctors_from_beg,
-                                                        l0a_energy_MeV=l0a_energy_MeV, sextupole_offsets=daq_sextupole_offsets)
+                                                        l0a_energy_MeV=l0a_energy_MeV, sextupole_offsets=daq_sextupole_offsets,
+                                                        linac_quads=daq_linac_quads, rf_amplitude=rf_amplitude, rf_on_off=rf_on_off)
             dipoleEnergies_MeV = save_dipole_energies_from_the_DAQ_database(ds)
 
     if tune_dipoles_to_125_335_4500_10000_MeV:
@@ -188,9 +200,15 @@ def get_tao_from_experiment(experiment="", scan_number="", date="", start='L0AFE
 
     daq_magnets_loaded = experiment != "" and scan_number != "" and not edit_only_energy_from_exp
     if isinstance(l2_match, str) and l2_match == "auto":
-        l2_match = daq_magnets_loaded
+        l2_match = daq_magnets_loaded and getattr(tao, "daq_linac_quads", None) is None
     if l2_match:
         tao.l2_match_result = l2_virtual_match(tao, verbose=verbose, **(l2_match if isinstance(l2_match, dict) else {}))
+    elif getattr(tao, "daq_linac_quads", None) is not None:
+        tao.daq_linac_quads["bmag_LI13BEG"] = b = l2_mismatch(tao)
+        if max(b) > 2:
+            print(f"Warning: with the recorded linac quads the golden injector Twiss arrive at LI13BEG with BMAG "
+                  f"{b[0]:.2f}/{b[1]:.2f}: the beam or the optics upstream of L2 differ from the model. l2_match=True "
+                  f"refits Q11401-Q12401 instead.")
 
     if keep_magnet_fields:
         fixMagnetFields(tao)
@@ -384,29 +402,61 @@ sextupole_offsets_y_from_daq = [['nonBSA_List_S20Magnets', 'SIOC_SYS1_ML00_AO557
                                 ['nonBSA_List_S20Magnets', 'SIOC_SYS1_ML00_AO572']]
 
 
+# reading the DAQ
+def _daq_mean(database, lst, key):
+    """Mean of the finite shots of PV `key` in DAQ list `lst`; None if the list or the PV is missing or no shot is
+    finite. A shot whose read failed is NaN in every PV of its list (E300_16599: 4 of 500 shots), and the extended
+    DAQ (F2_DAQ_S2E, 2026-11) saves a PV it could not read as NaN (metadata.<list>.failed_PVs). Zeros can be saved as
+    integers (uint8), so the values are cast to float.
+    """
+    d = database._data["scalars"].get(lst)
+    if d is None or key not in d:
+        return None
+    v = np.asarray(d[key], dtype=float).ravel()
+    v = v[np.isfinite(v)]
+    return float(v.mean()) if v.size else None
+
+
+def _daq_entry(database, entry):
+    """_daq_mean for a [list, PV] entry of the maps above."""
+    return _daq_mean(database, entry[0], entry[1])
+
+
+def _daq_required(database, entry):
+    v = _daq_entry(database, entry)
+    if v is None:
+        raise ValueError(f"The DAQ has no finite value of {entry[1]} ({entry[0]})")
+    return v
+
+
+def _warn_missing(what, names):
+    if names:
+        print(f"Warning: no finite DAQ value for {len(names)} {what} (lattice values kept): {names}")
+
+
 # injector cavities
 def get_l0a_phase(database):
     """Read the L0A phase from the DAQ database and apply the FACET phase offset.
     """
-    return np.mean(database._data["scalars"]["nonBSA_List_S10RF"]['KLYS_LI10_31_SFB_PDES'])-20
+    return _daq_required(database, ["nonBSA_List_S10RF", 'KLYS_LI10_31_SFB_PDES'])-20
 
 
 def get_l0a_ampl(database):
     """Read the L0A amplitude from the database and convert to Tao voltage units.
     """
-    return np.mean(database._data["scalars"]["nonBSA_List_S10RF"]['KLYS_LI10_31_ADES'])*2.864664e6
+    return _daq_required(database, ["nonBSA_List_S10RF", 'KLYS_LI10_31_ADES'])*2.864664e6
 
 
 def get_l0b_phase(database):
     """Read the L0B phase from the database.
     """
-    return np.mean(database._data["scalars"]["nonBSA_List_S10RF"]['KLYS_LI10_41_SFB_PDES'])
+    return _daq_required(database, ["nonBSA_List_S10RF", 'KLYS_LI10_41_SFB_PDES'])
 
 
 def get_l0b_ampl(database):
     """Read the L0B amplitude from the database and convert to Tao voltage units.
     """
-    return np.mean(database._data["scalars"]["nonBSA_List_S10RF"]['KLYS_LI10_41_ADES'])*2.864664e6
+    return _daq_required(database, ["nonBSA_List_S10RF", 'KLYS_LI10_41_ADES'])*2.864664e6
 
 
 L0A_ENERGY_QUADS = ['QA10361', 'QA10371']  # between L0A and L0B, no acceleration: they see the L0AFEND energy
@@ -422,8 +472,8 @@ def get_l0a_energy_from_quads(tao, database, quads=L0A_ENERGY_QUADS, verbose=Fal
     for k in quads:
         v = bmad_quad_to_pv_map[k]
         ele = tao.ele_gen_attribs(k, which="design")
-        bdes = np.mean(database._data["scalars"][v[0]][v[1]])
-        if ele["K1"] != 0 and bdes != 0:
+        bdes = _daq_entry(database, v)
+        if bdes is not None and ele["K1"] != 0 and bdes != 0:
             energies.append(299792458.0*(bdes/10/ele["L"])/ele["K1"]*1e-6)
     energies = [e for e in energies if np.isfinite(e) and e > 0]
     if verbose:
@@ -436,11 +486,11 @@ def get_l0a_energy_from_quads(tao, database, quads=L0A_ENERGY_QUADS, verbose=Fal
 
 
 def _daq_value(database, key, lists):
-    """Mean of PV `key` from the first of `lists` that has it (None if none does)."""
+    """Mean of PV `key` from the first of `lists` that has a finite value of it (None if none does)."""
     for lst in lists:
-        d = database._data["scalars"].get(lst)
-        if d is not None and key in d:
-            return float(np.nanmean(d[key]))
+        v = _daq_mean(database, lst, key)
+        if v is not None:
+            return v
     return None
 
 
@@ -454,17 +504,23 @@ def get_l1_phase(database):
 def get_l2_phase(database):
     """Read the L2 cavity phase from the database.
     """
-    return np.mean(database._data["scalars"]["nonBSA_List_LINAC_KLYS"]['LI14_SBST_1_PHAS'])
+    return _daq_required(database, ["nonBSA_List_LINAC_KLYS", 'LI14_SBST_1_PHAS'])
 
 
 def get_l3_phase(database):
     """Read the L3 cavity phase from the database.
     """
-    return np.mean(database._data["scalars"]["nonBSA_List_LINAC_KLYS"]['LI19_SBST_1_PHAS'])
+    return _daq_required(database, ["nonBSA_List_LINAC_KLYS", 'LI19_SBST_1_PHAS'])
 
 
 # Per-klystron L2/L3 RF (DAQs with nonBSA_List_LINAC_SBST + nonBSA_List_LINAC_L2KLYS/L3KLYS, from about June 2026)
 KLYS_LISTS = {"L2": "nonBSA_List_LINAC_L2KLYS", "L3": "nonBSA_List_LINAC_L3KLYS"}
+# extended DAQ (F2_DAQ_S2E, 2026-11): ENLD (and KPHR) of every L2/L3 klystron, plus PDES/PHAS/ADES/AMPL of 19-8;
+# the on-beam status FCUDKLYS:LIss:k:ONBEAM10 (as matlabTNG F2_klys.m reads it); the AIDA TACT table
+# (data_struct.klys_tact); the live model's per-linac RF summary (SIOC:SYS1:ML02:AO920-931)
+ENLD_LIST = "nonBSA_List_LINAC_ENLD_KPHR"
+ONBEAM_LIST = "nonBSA_List_LINAC_ONBEAM"
+FB_LEM_LIST = "nonBSA_List_LINAC_FB_LEM"
 
 
 def has_per_klystron_rf(database):
@@ -472,36 +528,77 @@ def has_per_klystron_rf(database):
     return "nonBSA_List_LINAC_SBST" in sc and all(l in sc for l in KLYS_LISTS.values())
 
 
-def set_linac_rf_per_klystron(tao, database, linac, energy_gain):
-    """Set the L2 or L3 cavities klystron by klystron, as the FACET-II live model does (F2_live_model/bmad.py):
-    phase = LI<s>:SBST:1:PDES + LI<s>:KLYS:<n>1:PDES (set values: the SBST PHAS readbacks are not usable),
-    voltage proportional to LI<s>:KLYS:<n>1:AMPL, 0 if the klystron is off (AMPL <= 0 or PHAS = -10000) or has
-    no DAQ entry. The voltages are then scaled together to give `energy_gain` [eV] (the per-linac fudge factor).
-    Returns {"effective_phase_deg", "off": [...], "missing": [...]}.
+def _klys_tact(database):
+    """{"KLYS:LIss:k1": accel (bool)} from the AIDA TACT table that the extended DAQ saves at the start, or None."""
+    try:
+        vals = database._data["klys_tact"]["start"]["data"]["values"]
+        return {str(n): bool(a) for n, a in zip(np.atleast_1d(vals["name"]), np.atleast_1d(vals["accel"]))}
+    except (KeyError, TypeError, IndexError):
+        return None
+
+
+def klystron_on_beam(database, sec, k, tact=None):
+    """On-beam status of klystron sec-k: ONBEAM10 (nonBSA_List_LINAC_ONBEAM), else the "accel" column of the TACT
+    table, else None (not recorded). The two agree except for 11-1 (EPICS L1 klystron), where ONBEAM10 is right.
     """
+    v = _daq_mean(database, ONBEAM_LIST, f"FCUDKLYS_LI{sec}_{k}_ONBEAM10_RVAL")
+    if v is not None:
+        return v > 0.5
+    tact = _klys_tact(database) if tact is None else tact
+    return None if tact is None else tact.get(f"KLYS:LI{sec}:{k}1")
+
+
+def set_linac_rf_per_klystron(tao, database, linac, energy_gain, amplitude="auto", on_off="auto"):
+    """Set the L2 or L3 cavities klystron by klystron:
+    - phase = LI<s>:SBST:1:PDES + LI<s>:KLYS:<n>1:PDES (set values: the SBST PHAS readbacks are not usable);
+    - relative voltage: amplitude="ENLD" (no-load energy gain, the live model's choice), "AMPL" (klystron amplitude
+      readback; not an energy-gain measure: V_live/AMPL is 3.2-6.1 over the L2 klystrons, MOD-6), or "auto" (ENLD if
+      the DAQ has nonBSA_List_LINAC_ENLD_KPHR, else AMPL);
+    - on/off: on_off="ONBEAM" (ONBEAM10, else TACT accel; the live model's rule), "AMPL" (AMPL > 0 and PHAS !=
+      -10000), or "auto" (the on-beam status where it is recorded, else the AMPL rule). A klystron without an
+      amplitude or phase in the DAQ is off;
+    - the voltages are then scaled together to give `energy_gain` [eV] (the per-linac fudge factor).
+    Differences from the F2 live model (F2_live_model/bmad.py): equal gradient per structure, not equal voltage
+    (MOD-7), and 15-2/19-8 are not forced off.
+    Returns {"effective_phase_deg", "off": [...], "missing": [...], "amplitude": "ENLD"|"AMPL", "on_off": {...}}.
+    """
+    if amplitude == "auto":
+        amplitude = "ENLD" if ENLD_LIST in database._data["scalars"] else "AMPL"
     klys = {}
     for n in map(str, matchStringWrapper(tao, linac)):
         m = re.match(r"K(\d\d)_(\d)", n)
         klys.setdefault((int(m.group(1)), int(m.group(2))), []).append(n)
-    lst = KLYS_LISTS[linac]
-    off, missing = [], []
+    lists = [KLYS_LISTS[linac], ENLD_LIST]          # 19-8 is only in the ENLD list
+    tact = _klys_tact(database)
+    off, missing, rule = [], [], {}
     for (sec, k), cavs in sorted(klys.items()):
+        name = f"{sec}-{k}"
         sbst = _daq_value(database, f"LI{sec}_SBST_1_PDES", ["nonBSA_List_LINAC_SBST"])
-        pdes = _daq_value(database, f"LI{sec}_KLYS_{k}1_PDES", [lst])
-        ampl = _daq_value(database, f"LI{sec}_KLYS_{k}1_AMPL", [lst])
-        phas = _daq_value(database, f"LI{sec}_KLYS_{k}1_PHAS", [lst])
+        pdes = _daq_value(database, f"LI{sec}_KLYS_{k}1_PDES", lists)
+        ampl = _daq_value(database, f"LI{sec}_KLYS_{k}1_{amplitude}", [ENLD_LIST] if amplitude == "ENLD" else lists)
         if None in (sbst, pdes, ampl):
-            missing.append(f"{sec}-{k}"); on = False
+            missing.append(name); on = False
         else:
-            on = ampl > 0 and (phas is None or phas > -9999)
-            if not on: off.append(f"{sec}-{k}")
+            beam = klystron_on_beam(database, sec, k, tact) if on_off in ("auto", "ONBEAM") else None
+            if beam is not None:
+                on, rule[name] = beam and ampl > 0, "ONBEAM"
+            elif on_off == "ONBEAM":
+                on, rule[name] = False, "not recorded"
+            else:
+                a = _daq_value(database, f"LI{sec}_KLYS_{k}1_AMPL", lists)
+                phas = _daq_value(database, f"LI{sec}_KLYS_{k}1_PHAS", lists)
+                on, rule[name] = (a is not None and a > 0 and ampl > 0 and (phas is None or phas > -9999)), "AMPL"
+            if not on: off.append(name)
         phase = (sbst + pdes) if on else 0.0
         length = sum(tao.ele_gen_attribs(c)["L"] for c in cavs)
         for c in cavs:
             tao.cmd(f"set ele {c} PHI0 = {phase/360.}")
             tao.cmd(f"set ele {c} GRADIENT = {ampl*1e6/length if on else 0.0}")
     names = list(map(str, matchStringWrapper(tao, linac)))
-    scale = energy_gain/getEnergyChangeFromElements(tao, names)
+    gain = getEnergyChangeFromElements(tao, names)
+    if not gain > 0:
+        raise ValueError(f"No {linac} klystron is on with the DAQ RF values (off: {off}, no DAQ data: {missing})")
+    scale = energy_gain/gain
     z = 0
     for c in names:
         g = tao.ele_gen_attribs(c)["GRADIENT"]*scale
@@ -509,7 +606,44 @@ def set_linac_rf_per_klystron(tao, database, linac, energy_gain):
         z += g*tao.ele_gen_attribs(c)["L"]*np.exp(2j*np.pi*tao.ele_gen_attribs(c)["PHI0"])
     if missing:
         print(f"Warning: no DAQ RF data for {linac} klystrons {missing}; they are set off")
-    return {"effective_phase_deg": float(np.rad2deg(np.angle(z))), "off": off, "missing": missing}
+    rules = sorted(set(rule.values()))
+    return {"effective_phase_deg": float(np.rad2deg(np.angle(z))), "off": off, "missing": missing,
+            "amplitude": amplitude, "on_off": rules[0] if len(rules) == 1 else rule}
+
+
+def live_model_rf(database):
+    """The F2 live model's per-linac RF summary when the DAQ recorded it (nonBSA_List_LINAC_FB_LEM), else None:
+    {linac: {"ampl_MeV": sum ENLD cos(phi), "chirp_MeV": sum ENLD sin(phi), "fudge": design gain / ampl,
+    "phase_deg": atan2(chirp, ampl)}} from SIOC:SYS1:ML02:AO920-923 / AO924-927 / AO928-931 (L0..L3; the live
+    model fakes L0 and L1). The fudge is the calibration that the live model needs to reach the design energy
+    gain with the recorded phases.
+    """
+    out = {}
+    for i, L in enumerate(("L0", "L1", "L2", "L3")):
+        a, c, f = (_daq_mean(database, FB_LEM_LIST, f"SIOC_SYS1_ML02_AO{n}") for n in (920 + i, 924 + i, 928 + i))
+        if None not in (a, c, f):
+            out[L] = {"ampl_MeV": a, "chirp_MeV": c, "fudge": f, "phase_deg": float(np.degrees(np.arctan2(c, a)))}
+    return out or None
+
+
+def check_live_model_rf(daq_rf, live, max_fudge_ratio_change=0.10):
+    """Compare the loaded L2/L3 RF with the live model's (live_model_rf) and warn when the live model's L2 and L3
+    fudges differ by more than max_fudge_ratio_change: the recorded L2 phases then do not give the L2 energy gain
+    with the L3 calibration, so the beam's L2 phase is probably not the recorded one (2026-05-24: L2/L3 fudge
+    1.122/1.115 at 14:21, 1.409/1.130 at 20:26 after the L2 knob went from -48 to -60 deg).
+    Returns {"phase_difference_deg": {linac: ours - live}, "fudge_ratio_L2_L3": r}.
+    """
+    out = {"phase_difference_deg": {L: daq_rf[L]["effective_phase_deg"] - live[L]["phase_deg"]
+                                    for L in ("L2", "L3") if L in live and L in daq_rf}}
+    if "L2" in live and "L3" in live:
+        r = live["L2"]["fudge"]/live["L3"]["fudge"]
+        out["fudge_ratio_L2_L3"] = r
+        if abs(r - 1) > max_fudge_ratio_change:
+            print(f"Warning: the live model needs an L2 fudge of {live['L2']['fudge']:.3f} against "
+                  f"{live['L3']['fudge']:.3f} in L3. With the L3 calibration the recorded L2 phases "
+                  f"(effective {live['L2']['phase_deg']:.1f} deg) do not give the L2 energy gain, so the beam's L2 "
+                  f"phase is probably not the recorded one.")
+    return out
 
 
 # L3
@@ -617,13 +751,78 @@ bmad_corrector_to_pv_map = {
 }
 
 
+### Linac quads of the extended DAQ (F2_DAQ_S2E, 2026-11)
+# nonBSA_List_LINAC_QUADS: the 66 SCP quads LIss:QUAD:n01 (Q11401 ... Q19801: the L2 match quads and every FODO quad),
+# nonBSA_List_S14: the BC14 EPICS quads QUAD:LI14:701..901 (with the tweak quads CQ14738/CQ14866) and bends
+# BEND:LI14:720..883 (GeV). No older list records any of these, which is why the loader refits Q11401-Q12401
+# (l2_virtual_match) without them.
+LINAC_QUAD_LISTS = ("nonBSA_List_LINAC_QUADS", "nonBSA_List_S14")
+BC14_BEND_PVS = [["nonBSA_List_S14", f"BEND_LI14_{n}_BACT"] for n in (720, 796, 808, 883)]
+
+
+def has_daq_linac_quads(database):
+    return all(l in database._data["scalars"] for l in LINAC_QUAD_LISTS)
+
+
+def daq_linac_quad_map(tao, database, readback="BACT"):
+    """{Bmad quad: [list, PV]} for the quads in LINAC_QUAD_LISTS, matched through the element alias (the control
+    system name in facet2-lattice FACET2e_devicenames.bmad): Q11401 -> LI11:QUAD:401 -> LI11_QUAD_401_BACT,
+    CQ14738 -> QUAD:LI14:738 -> QUAD_LI14_738_BACT. readback: "BACT" or "BDES".
+    """
+    sc = database._data["scalars"]
+    lists = [l for l in LINAC_QUAD_LISTS if l in sc]
+    out = {}
+    for q in map(str, tao.lat_list("quad::*", "ele.name", flags="-no_slaves")):
+        key = f"{tao.ele_head(q).get('alias', '').replace(':', '_')}_{readback}"
+        for lst in lists:
+            if key in sc[lst]:
+                out[q] = [lst, key]
+    return out
+
+
+def set_daq_linac_quads(tao, database, readback="BACT", max_bact_bdes_difference=(0.05, 0.5)):
+    """Set the quads of daq_linac_quad_map (except those already in bmad_quad_to_pv_map) to their DAQ readbacks
+    (BACT, integrated kG; or readback="BDES"). A quad whose BACT and BDES differ by more than
+    max(rel*|BDES|, abs kG) is reported and set to `readback` (TEST_19587: LI18 201-501 and the LI19 FODO quads at
+    BACT 0.54 kG with BDES 24-36 kG, i.e. off; the others agree to 0.3%).
+    Returns {"set": [quads], "missing": [quads without a finite value], "bact_vs_bdes": {quad: (BACT, BDES)}}.
+    """
+    rel, absolute = max_bact_bdes_difference
+    done, missing, differ = [], [], {}
+    tao.cmd("set global lattice_calc_on = F")          # one lattice calculation for all quads
+    try:
+        for q, (lst, key) in daq_linac_quad_map(tao, database, readback).items():
+            if q in bmad_quad_to_pv_map:
+                continue
+            v = _daq_mean(database, lst, key)
+            if v is None:
+                missing.append(q)
+                continue
+            base = key[:-len(readback)]
+            bact, bdes = _daq_mean(database, lst, base + "BACT"), _daq_mean(database, lst, base + "BDES")
+            if bact is not None and bdes is not None and abs(bact - bdes) > max(rel*abs(bdes), absolute):
+                differ[q] = (bact, bdes)
+            setQuadkG(tao, q, v)
+            done.append(q)
+    finally:
+        tao.cmd("set global lattice_calc_on = T")
+    _warn_missing("linac quads", missing)
+    if differ:
+        print(f"Warning: BACT and BDES differ for {len(differ)} linac quads (set to {readback}): "
+              f"{ {q: tuple(round(x, 2) for x in v) for q, v in differ.items()} }")
+    return {"set": done, "missing": missing, "bact_vs_bdes": differ}
+
+
 ### Lattice edit functions
 
 def edit_tao_based_on_experiment_database(tao, dataset, correctors_coef=-1/10, correctors_from_beg=False, l0a_energy_MeV="quads",
-                                          sextupole_offsets=True):
+                                          sextupole_offsets=True, linac_quads=True, rf_amplitude="auto", rf_on_off="auto"):
     '''
     - Bend settings are disabled because setting B_FIELD in BMAD changes the positions of all downstream elements.
     - Correctors may be either all enabled (with correctors_coef != 0), enabled only from the dogleg beginning (correctors_from_beg=False), or turned off (correctors_coef=0).
+    - linac_quads: if the DAQ records the linac quads (has_daq_linac_quads, extended DAQ from 2026-11), set them
+      too (set_daq_linac_quads; result in tao.daq_linac_quads, else None).
+    - PVs without a finite value (failed reads) keep the lattice value, with a warning; the injector RF must exist.
     Cavities:
     - The phase set to all klystrons is the same (for a given cavity). But the EPICS databases suggest that in experiment there are two klystrons with +- large phase offset. It is disregarded here.
     - The voltage is also the same, and is tuned to match the default 125, 335, 4500, 10000 MeV.
@@ -636,15 +835,18 @@ def edit_tao_based_on_experiment_database(tao, dataset, correctors_coef=-1/10, c
     # tao.cmd(f'set ele L0BF VOLTAGE = {(61.0e6 + (mean_energy_MeV_lattice-125)*1e6) / math.cos(2*math.pi*l0bphase/360)}')
 
     # energies first: the quad fields below are converted to K1 at the lattice energy
-    tao = edit_energy_tao_based_on_experiment_database(tao, dataset, l0a_energy_MeV=l0a_energy_MeV)
+    tao = edit_energy_tao_based_on_experiment_database(tao, dataset, l0a_energy_MeV=l0a_energy_MeV,
+                                                       rf_amplitude=rf_amplitude, rf_on_off=rf_on_off)
 
+    missing = []
     for k, v in bmad_quad_to_pv_map.items():
-        #print(f'{k} base {np.mean(dataset._data["scalars"][v[0]][v[1]])}')
-        quad_integrated_T = np.mean(dataset._data["scalars"][v[0]][v[1]])
-        if k in bmad_quad_to_pv_map_boost:
-            #print(f'{k} boost {np.mean(dataset._data["scalars"][bmad_quad_to_pv_map_boost[k][0]][bmad_quad_to_pv_map_boost[k][1]])}')
-            quad_integrated_T += np.mean(dataset._data["scalars"][bmad_quad_to_pv_map_boost[k][0]][bmad_quad_to_pv_map_boost[k][1]])
-        setQuadkG(tao, k, quad_integrated_T)
+        quad_integrated_T = _daq_entry(dataset, v)
+        boost = _daq_entry(dataset, bmad_quad_to_pv_map_boost[k]) if k in bmad_quad_to_pv_map_boost else 0.0
+        if quad_integrated_T is None or boost is None:
+            missing.append(k)
+            continue
+        setQuadkG(tao, k, quad_integrated_T + boost)
+    tao.daq_linac_quads = set_daq_linac_quads(tao, dataset) if linac_quads and has_daq_linac_quads(dataset) else None
 
     # for k, v in bmad_bend_to_pv_map.items():
     #     bend_T = np.mean(dataset._data["scalars"][v[0]][v[1]])*tao.ele_gen_attribs(k)["ANGLE"]/tao.ele_gen_attribs(k)["L"]/0.299792458
@@ -654,30 +856,38 @@ def edit_tao_based_on_experiment_database(tao, dataset, correctors_coef=-1/10, c
 
 
     for k, v in bmad_sextupoles_to_pv_map.items():
-        sextupole_DAQ = np.mean(dataset._data["scalars"][v[0]][v[1]])
+        sextupole_DAQ = _daq_entry(dataset, v)
+        if sextupole_DAQ is None:
+            missing.append(k)
+            continue
         setSextkG(tao, k, sextupole_DAQ)
-        #print(sextupole_DAQ)
-    
+
     # Offsets in m, ordered as (S1EL, S2EL, S3EL, S3ER, S2ER, S1ER). The DAQ has movers only for S1/S2 (s1l, s2l, s2r, s1r); S3 stays at 0.
-    # Float arrays: an integer array would truncate the mm-scale offsets to 0.
+    # Float arrays: an integer array would truncate the mm-scale offsets to 0. A mover without a value stays at 0.
     sextXOffsets = np.zeros(6)
     sextYOffsets = np.zeros(6)
+    mover = lambda entry: (_daq_entry(dataset, entry) or 0.0)*1e-3
     for i in range(2 if sextupole_offsets else 0):
-        sextXOffsets[i] = np.mean(dataset._data["scalars"][sextupole_offsets_x_from_daq[i][0]][sextupole_offsets_x_from_daq[i][1]])*1e-3
-        sextYOffsets[i] = np.mean(dataset._data["scalars"][sextupole_offsets_y_from_daq[i][0]][sextupole_offsets_y_from_daq[i][1]])*1e-3
+        sextXOffsets[i] = mover(sextupole_offsets_x_from_daq[i])
+        sextYOffsets[i] = mover(sextupole_offsets_y_from_daq[i])
     for i in (range(1, 3) if sextupole_offsets else ()):
         # i=1 -> S1ER (s1r), i=2 -> S2ER (s2r)
-        sextXOffsets[-i] = np.mean(dataset._data["scalars"][sextupole_offsets_x_from_daq[-i][0]][sextupole_offsets_x_from_daq[-i][1]])*1e-3
-        sextYOffsets[-i] = np.mean(dataset._data["scalars"][sextupole_offsets_y_from_daq[-i][0]][sextupole_offsets_y_from_daq[-i][1]])*1e-3
+        sextXOffsets[-i] = mover(sextupole_offsets_x_from_daq[-i])
+        sextYOffsets[-i] = mover(sextupole_offsets_y_from_daq[-i])
     setAllWChicaneSextupolesXOffsets(tao, sextXOffsets[0], sextXOffsets[1], sextXOffsets[2], sextXOffsets[3], sextXOffsets[4], sextXOffsets[5])
     setAllWChicaneSextupolesYOffsets(tao, sextYOffsets[0], sextYOffsets[1], sextYOffsets[2], sextYOffsets[3], sextYOffsets[4], sextYOffsets[5])
 
-    if correctors_from_beg:
-        for k, v in bmad_corrector_to_pv_map_before_dogleg.items():
-            tao.cmd(f'set ele {k} BL_KICK = {np.mean(dataset._data["scalars"][v[0]][v[1]])*correctors_coef}')  # need 1/10 to transform kG-m (unit of PV) to T-m (units of BMAD)
-    for k, v in bmad_corrector_to_pv_map.items():
-        tao.cmd(f'set ele {k} BL_KICK = {np.mean(dataset._data["scalars"][v[0]][v[1]])*correctors_coef}')  # need 1/10 to transform kG-m (unit of PV) to T-m (units of BMAD)
-    
+    correctors = dict(bmad_corrector_to_pv_map_before_dogleg) if correctors_from_beg else {}
+    correctors.update(bmad_corrector_to_pv_map)
+    for k, v in correctors.items():
+        kick = _daq_entry(dataset, v)
+        if kick is None:
+            if correctors_coef:
+                missing.append(k)
+            continue
+        tao.cmd(f'set ele {k} BL_KICK = {kick*correctors_coef}')  # need 1/10 to transform kG-m (unit of PV) to T-m (units of BMAD)
+    _warn_missing("magnets", missing)
+
     return tao
 
 
@@ -715,24 +925,39 @@ bmad_bend_to_pv_map = {
 }
 
 
+def _mean_bend_energy_GeV(dataset, entries):
+    v = [x for x in (_daq_entry(dataset, e) for e in entries) if x is not None]
+    return float(np.mean(v)) if v else None
+
+
 def get_mean_energy_of_some_dipoles(dataset, dipoles):
-    return np.mean(np.array([np.mean(dataset._data["scalars"][bmad_bend_to_pv_map[dipole][0]][bmad_bend_to_pv_map[dipole][1]]) for dipole in dipoles]))
+    return _mean_bend_energy_GeV(dataset, [bmad_bend_to_pv_map[dipole] for dipole in dipoles])
 
 
 def save_dipole_energies_from_the_DAQ_database(dataset):
-    bendEnergiesMeV=[125, 335, 4500, 10000]
-    bendEnergiesMeV[0] = get_mean_energy_of_some_dipoles(dataset, ["BX10661", "BX10751"])*1e3
-    bendEnergiesMeV[1] = get_mean_energy_of_some_dipoles(dataset, ["BCX11314", "BCX11331", "BCX11338", "BCX11355"])*1e3
-    bendEnergiesMeV[2] = 4500 # not saved in DAQ, so just set to the default value
-    bendEnergiesMeV[3] = get_mean_energy_of_some_dipoles(dataset, ["B1LE", "B1RE", "B2LE", "B3LE", "B3RE", "B2RE"])*1e3
+    """Bend energies [MeV] of the dogleg, BC11, BC14 and BC20 from the DAQ bend readbacks (GeV). BC14
+    (BEND:LI14:720..883) is in the extended DAQ only (nonBSA_List_S14); a chicane without values gets the default
+    125/335/4500/10000 MeV."""
+    bendEnergiesMeV = [125, 335, 4500, 10000]
+    groups = [[bmad_bend_to_pv_map[d] for d in ("BX10661", "BX10751")],
+              [bmad_bend_to_pv_map[d] for d in ("BCX11314", "BCX11331", "BCX11338", "BCX11355")],
+              BC14_BEND_PVS,
+              [bmad_bend_to_pv_map[d] for d in ("B1LE", "B1RE", "B2LE", "B3LE", "B3RE", "B2RE")]]
+    for i, entries in enumerate(groups):
+        e = _mean_bend_energy_GeV(dataset, entries)
+        if e is not None:
+            bendEnergiesMeV[i] = e*1e3
     return bendEnergiesMeV
 
 
-def edit_energy_tao_based_on_experiment_database(tao, dataset, l0a_energy_MeV="quads"):
+def edit_energy_tao_based_on_experiment_database(tao, dataset, l0a_energy_MeV="quads", rf_amplitude="auto", rf_on_off="auto"):
     '''
     Cavities:
     - L2, L3: with the per-klystron DAQ lists (has_per_klystron_rf), every klystron gets its own phase (SBST PDES +
-      KLYS PDES) and relative voltage (AMPL), see set_linac_rf_per_klystron; the result is in tao.daq_rf.
+      KLYS PDES) and relative voltage (ENLD with the extended DAQ, else AMPL; rf_amplitude), on/off from the on-beam
+      status where recorded (rf_on_off), see set_linac_rf_per_klystron; the result is in tao.daq_rf. If the DAQ has
+      the live model's RF summary, it is in tao.daq_rf["live_model"], compared in tao.daq_rf["live_model_check"]
+      (check_live_model_rf).
       Older DAQs (nonBSA_List_LINAC_KLYS): one phase for the whole linac (LI14 / LI19 SBST PHAS), equal gradients.
     - The voltages are scaled to give the default 125, 335, 4500, 10000 MeV.
     l0a_energy_MeV: energy at L0AFEND. "quads" (default): implied by the DAQ fields of QA10361/71
@@ -778,7 +1003,12 @@ def edit_energy_tao_based_on_experiment_database(tao, dataset, l0a_energy_MeV="q
     setLinacGradientAuto(tao, "L1", (335-125)*1e6)
     gains = {"L2": (4500-335)*1e6, "L3": (10000-4500)*1e6}
     if has_per_klystron_rf(dataset):
-        tao.daq_rf = {L: set_linac_rf_per_klystron(tao, dataset, L, gains[L]) for L in ("L2", "L3")}
+        tao.daq_rf = {L: set_linac_rf_per_klystron(tao, dataset, L, gains[L], amplitude=rf_amplitude, on_off=rf_on_off)
+                      for L in ("L2", "L3")}
+        live = live_model_rf(dataset)
+        if live is not None:
+            tao.daq_rf["live_model"] = live
+            tao.daq_rf["live_model_check"] = check_live_model_rf(tao.daq_rf, live)
     else:
         tao.daq_rf = None
         for L, get_phase in (("L2", get_l2_phase), ("L3", get_l3_phase)):

@@ -9,6 +9,7 @@ Tests that take more than ~10 s (whole-linac tracking, full get_tao_from_experim
 """
 
 import os
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -85,6 +86,23 @@ class FakeDataset:
 
     def get(self, entry):
         return self._data["scalars"][entry[0]][entry[1]]
+
+
+def add_linac_quads(ds, tao, scale=1.0):
+    """The extended-DAQ quad lists (LINAC_QUADS: SCP quads LIss:QUAD:n01; S14: QUAD:LI14:*) for every lattice quad with
+    such an alias, at `scale` x the present field (BACT = BDES). Returns {quad: [list, BACT key]}."""
+    out = {}
+    for q in map(str, tao.lat_list("quad::*", "ele.name", flags="-no_slaves")):
+        alias = tao.ele_head(q).get("alias", "")
+        lst = ("nonBSA_List_LINAC_QUADS" if re.fullmatch(r"LI1\d:QUAD:\d+", alias) else
+               "nonBSA_List_S14" if alias.startswith("QUAD:LI14:") else None)
+        if lst is None or q in exp.bmad_quad_to_pv_map:
+            continue
+        key = alias.replace(":", "_")
+        for rb in ("BACT", "BDES"):
+            ds.set([lst, f"{key}_{rb}"], scale*qs.getQuadkG(tao, q))
+        out[q] = [lst, f"{key}_BACT"]
+    return out
 
 
 def make_fake_dataset(tao):
@@ -376,6 +394,103 @@ class TestPerKlystronRF:
         assert tao.ele_gen_attribs(names[0])["GRADIENT"]/tao.ele_gen_attribs(names[1])["GRADIENT"] == pytest.approx(r0)
         assert P0C(tao, "ENDL2F") - P0C(tao, "BEGL2F") == pytest.approx(4.0e9, rel=1e-4)
 
+    def extended_dataset(self, tao):
+        """per_klystron_dataset + the extended-DAQ lists: ENLD per klystron (19-8 only there), ONBEAM10."""
+        ds = self.per_klystron_dataset(tao)
+        for sec in range(11, 20):
+            for k in range(1, 9):
+                ds.set(["nonBSA_List_LINAC_ENLD_KPHR", f"LI{sec}_KLYS_{k}1_ENLD"], 200.0)
+                ds.set(["nonBSA_List_LINAC_ONBEAM", f"FCUDKLYS_LI{sec}_{k}_ONBEAM10_RVAL"], 1)
+        ds.set(["nonBSA_List_LINAC_ENLD_KPHR", "LI13_KLYS_11_ENLD"], 400.0)     # twice the voltage (AMPL: equal)
+        ds.set(["nonBSA_List_LINAC_ONBEAM", "FCUDKLYS_LI13_3_ONBEAM10_RVAL"], 0)  # standby: AMPL > 0, but off beam
+        for x in ("PDES", "PHAS", "AMPL"):                                     # 19-8: only in the ENLD list (as in E300_16612)
+            ds._data["scalars"]["nonBSA_List_LINAC_L3KLYS"].pop(f"LI19_KLYS_81_{x}", None)
+        ds.set(["nonBSA_List_LINAC_ENLD_KPHR", "LI19_KLYS_81_PDES"], 10.0)
+        return ds
+
+    def test_enld_and_on_beam_status(self, tao):
+        ds = self.extended_dataset(tao)
+        qs.edit_energy_tao_based_on_experiment_database(tao, ds)
+        V = lambda k: sum(tao.ele_gen_attribs(c)["VOLTAGE"] for L in ("L2", "L3")
+                          for c in map(str, matchStringWrapper(tao, L)) if c.startswith(k))
+        rf = tao.daq_rf
+        assert rf["L2"]["amplitude"] == "ENLD" and rf["L2"]["on_off"] == "ONBEAM"
+        assert V("K13_1") == pytest.approx(2*V("K13_4"), rel=1e-9)            # ENLD weights, not the equal AMPLs
+        assert V("K13_2") == pytest.approx(V("K13_4"), rel=1e-9)              # AMPL 120 does not matter
+        assert V("K13_3") == 0 and "13-3" in rf["L2"]["off"]
+        assert "12-3" not in rf["L2"]["off"]                                  # on beam with ENLD > 0 (AMPL = 0 ignored)
+        if any(str(c).startswith("K19_8") for c in matchStringWrapper(tao, "L3")):
+            assert "19-8" not in rf["L3"]["missing"] + rf["L3"]["off"]
+            assert 360*tao.ele_gen_attribs("K19_8A1")["PHI0"] == pytest.approx(10.0)
+        assert P0C(tao, "ENDL2F") == pytest.approx(4.5e9, rel=1e-3)
+        assert P0C(tao, "ENDL3F_2") == pytest.approx(10e9, rel=1e-3)
+        # the June rule on the same DAQ
+        qs.edit_energy_tao_based_on_experiment_database(tao, ds, rf_amplitude="AMPL", rf_on_off="AMPL")
+        assert tao.daq_rf["L2"]["amplitude"] == "AMPL" and "12-3" in tao.daq_rf["L2"]["off"]
+        assert V("K13_3") > 0 and V("K13_2") == pytest.approx(2*V("K13_4"), rel=1e-9)
+
+    def test_nan_shots_and_failed_pvs(self, tao):
+        """A failed shot is NaN in every PV of its list; a PV that could not be read is NaN in every shot."""
+        ds = self.per_klystron_dataset(tao)
+        sc = ds._data["scalars"]
+        for lst in ("nonBSA_List_LINAC_L2KLYS", "nonBSA_List_S10RF"):
+            for key in list(sc[lst]):
+                sc[lst][key] = np.append(sc[lst][key], np.nan)
+        sc["nonBSA_List_LINAC_L2KLYS"]["LI12_KLYS_21_AMPL"] = np.array([np.nan, np.nan])
+        sc["nonBSA_List_LINAC_L2KLYS"]["LI12_KLYS_41_PDES"] = np.array([0, 0], dtype=np.uint8)   # zeros saved as uint8
+        qs.edit_energy_tao_based_on_experiment_database(tao, ds)
+        assert 360*tao.ele_gen_attribs("L0BF")["PHI0"] == pytest.approx(-15.0)
+        assert "12-2" in tao.daq_rf["L2"]["missing"] and "12-4" not in tao.daq_rf["L2"]["missing"]
+        assert P0C(tao, "ENDL2F") == pytest.approx(4.5e9, rel=1e-3)
+
+    def test_linac_without_klystrons_raises(self, tao):
+        ds = self.per_klystron_dataset(tao)
+        for key in list(ds._data["scalars"]["nonBSA_List_LINAC_L3KLYS"]):
+            if key.endswith("_AMPL"):
+                ds.set(["nonBSA_List_LINAC_L3KLYS", key], 0.0)
+        with pytest.raises(ValueError, match="No L3 klystron is on"):
+            qs.edit_energy_tao_based_on_experiment_database(tao, ds)
+
+    def test_live_model_check(self, tao, capsys):
+        """SIOC:SYS1:ML02:AO920-931: 2026-05-24 20:26 numbers; the L2 fudge 1.41 vs L3 1.13 is flagged."""
+        ds = self.extended_dataset(tao)
+        for n, v in {922: 2950.0, 926: -3478.0, 930: 1.409, 923: 4866.0, 927: 36.27, 931: 1.130}.items():
+            ds.set(["nonBSA_List_LINAC_FB_LEM", f"SIOC_SYS1_ML02_AO{n}"], v)
+        qs.edit_energy_tao_based_on_experiment_database(tao, ds)
+        live, check = tao.daq_rf["live_model"], tao.daq_rf["live_model_check"]
+        assert set(live) == {"L2", "L3"} and live["L2"]["phase_deg"] == pytest.approx(-49.69, abs=0.01)
+        assert check["fudge_ratio_L2_L3"] == pytest.approx(1.409/1.130)
+        assert check["phase_difference_deg"]["L2"] == pytest.approx(tao.daq_rf["L2"]["effective_phase_deg"] + 49.69, abs=0.01)
+        assert "L2 fudge of 1.409" in capsys.readouterr().out
+
+
+class TestDaqLinacQuads:
+    def test_quads_from_aliases_and_bc14_bends(self, tao, capsys):
+        ds = make_fake_dataset(tao)
+        quads = add_linac_quads(ds, tao, scale=1.02)
+        assert len(quads) >= 70 and {"Q11401", "Q12201", "CQ14738", "Q19801"} <= set(quads)
+        assert exp.daq_linac_quad_map(tao, ds) == quads
+        before = {q: qs.getQuadkG(tao, q) for q in quads}
+        ds.set(["nonBSA_List_LINAC_QUADS", "LI19_QUAD_201_BACT"], 0.54)        # switched off: BACT << BDES
+        for n, e in zip((720, 796, 808, 883), (4.50, 4.50, 4.51, 4.51)):
+            ds.set(["nonBSA_List_S14", f"BEND_LI14_{n}_BACT"], e)
+        exp.edit_tao_based_on_experiment_database(tao, ds)
+        res = tao.daq_linac_quads
+        assert set(res["set"]) == set(quads) and res["missing"] == []
+        assert list(res["bact_vs_bdes"]) == ["Q19201"] and "Q19201" in capsys.readouterr().out
+        assert qs.getQuadkG(tao, "Q19201") == pytest.approx(0.54, rel=1e-9)
+        for q in ("Q11401", "Q12201", "CQ14738", "Q19801"):
+            assert qs.getQuadkG(tao, q) == pytest.approx(1.02*before[q], rel=1e-9)
+        assert exp.save_dipole_energies_from_the_DAQ_database(ds)[2] == pytest.approx(4505.0)
+
+    def test_old_daq_keeps_lattice_quads(self, tao):
+        ds = make_fake_dataset(tao)
+        k1 = tao.ele_gen_attribs("Q12201")["K1"]
+        exp.edit_tao_based_on_experiment_database(tao, ds)
+        assert tao.daq_linac_quads is None
+        assert tao.ele_gen_attribs("Q12201")["K1"] == pytest.approx(k1, rel=1e-9)
+        assert exp.save_dipole_energies_from_the_DAQ_database(ds)[2] == 4500
+
 
 class TestL2VirtualMatch:
     def test_restores_the_match_with_the_non_daq_quads(self, tao):
@@ -508,6 +623,24 @@ class TestGetTaoFromExperiment:
             assert tao.ele_gen_attribs("QA10361")["K1"] == pytest.approx(k1_before, rel=1e-9)
             assert 360*tao.ele_gen_attribs("L0BF")["PHI0"] == pytest.approx(-15.0)
             assert not hasattr(tao, "l2_match_result")      # magnets not loaded
+
+    @pytest.mark.slow
+    def test_daq_branch_with_linac_quads(self, tao, s2e_root):
+        """Extended DAQ: the linac quads are recorded, so l2_match="auto" does no L2 match (daq_linac_quads=False:
+        it does)."""
+        ds = make_fake_dataset(tao)
+        quads = add_linac_quads(ds, tao, scale=1.05)
+        q = qs.getQuadkG(tao, "Q11701")
+        with patch.object(exp, "DATASET", lambda *args, **kwargs: ds):
+            tao = qs.get_tao_from_experiment(experiment="TEST", scan_number="1", filepath=s2e_root, run=False, daq_root="/daq",
+                                             N_in_simple_bunch=100, moments=[1e-4]*6, n_rf_steps=N_RF_STEPS)
+            assert not hasattr(tao, "l2_match_result") and set(tao.daq_linac_quads["set"]) == set(quads)
+            assert qs.getQuadkG(tao, "Q11701") == pytest.approx(1.05*q, rel=1e-6)
+            assert len(tao.daq_linac_quads["bmag_LI13BEG"]) == 2 and min(tao.daq_linac_quads["bmag_LI13BEG"]) >= 1
+            tao = qs.get_tao_from_experiment(experiment="TEST", scan_number="1", filepath=s2e_root, run=False, daq_root="/daq",
+                                             N_in_simple_bunch=100, moments=[1e-4]*6, n_rf_steps=N_RF_STEPS,
+                                             daq_linac_quads=False)
+            assert hasattr(tao, "l2_match_result") and tao.daq_linac_quads is None
 
     @pytest.mark.slow
     def test_feedback_keeps_beam_energy_and_l0a(self, s2e_root):
