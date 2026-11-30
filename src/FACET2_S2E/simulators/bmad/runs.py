@@ -195,8 +195,8 @@ def tune_bc20_sextupole_offsets(tao, beam=None, max_offset=2e-3, start="BEGBC20"
     beam: ParticleGroup at `start`; default: the beam that Tao saved at `start` in the last tracking.
     A random subset of n_particles is tracked from `start` to `target` without collective effects or ISR for each
     trial offset set (L-BFGS-B from zero offsets, so the fit finds the smallest offsets that work).
-    The beam_init, track range, track type and bmad_com settings of Tao are restored afterwards; the fitted offsets
-    are left set.
+    The beam_init, track range, track type, lattice_calc_on and bmad_com settings of Tao are restored afterwards (a
+    caller in beam mode gets one beam tracking with the restored settings); the fitted offsets are left set.
     Returns {"x_offsets_m": {name: offset} (if x is fitted), "y_offsets_m": {name: offset} (if y is fitted),
     "eps_n_before": (x, y) (all fitted offsets zero), "eps_n_after": (x, y), "n_evaluations": n, "converged": bool}.
     '''
@@ -215,8 +215,10 @@ def tune_bc20_sextupole_offsets(tao, beam=None, max_offset=2e-3, start="BEGBC20"
     saved_com = {k: com[k] for k in ("csr_and_space_charge_on", "sr_wakes_on", "lr_wakes_on", "radiation_fluctuations_on")}
     saved_beam_file = tao.beam_init(0)["position_file"]
     saved_range = {k: tao.beam(0)[k] for k in ("track_start", "track_end")}
+    saved_global = {k: tao.tao_global()[k] for k in ("track_type", "lattice_calc_on")}
     tf = lambda b: "T" if b else "F"
     try:
+        tao.cmd("set global track_type = single")     # no tracking of the caller's beam while the settings change
         for k in saved_com:
             tao.cmd(f"set bmad_com {k} = F")
         tao.cmd(f"set beam_init position_file = {beam_file}")
@@ -242,12 +244,18 @@ def tune_bc20_sextupole_offsets(tao, beam=None, max_offset=2e-3, start="BEGBC20"
                        bounds=[(-max_offset, max_offset)]*len(knobs), options={"eps": 2e-6, "maxiter": 60})
         after = emittances(fit.x)
     finally:
-        tao.cmd("set global track_type = single")
+        tao.cmd("set global track_type = single")      # no beam tracking while the settings are restored
+        tao.cmd("set global lattice_calc_on = T")
         for k, v in saved_com.items():
             tao.cmd(f"set bmad_com {k} = {tf(v)}")
         tao.cmd(f"set beam_init position_file = {saved_beam_file}")
         tao.cmd(f"set beam_init track_start = {saved_range['track_start']}")
         tao.cmd(f"set beam_init track_end = {saved_range['track_end'] or 'END'}")
+        if saved_global["track_type"] != "single":    # a caller in beam mode: Tao tracks the caller's beam again
+            tao.cmd("reinit beam")
+        tao.cmd(f"set global lattice_calc_on = {tf(saved_global['lattice_calc_on'])}")
+        if saved_global["track_type"] != "single":
+            tao.cmd(f"set global track_type = {saved_global['track_type']}")
         if os.path.isfile(beam_file):
             os.remove(beam_file)
     result = {f"{p}_offsets_m": {name: float(v) for (name, q), v in zip(knobs, fit.x) if q == p} for p in planes}

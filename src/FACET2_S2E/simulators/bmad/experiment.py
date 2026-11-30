@@ -110,24 +110,18 @@ def get_tao_from_experiment(experiment="", scan_number="", date="", start='L0AFE
     tune_dipoles_to_125_335_4500_10000_MeV: if True, the dipole magnetic fields are set to [125, 335, 4500, 10000] even if the DAQ is provided.
     If False, the dipole fields are not adjusted and follow the lattice energy, as with initializeTao() and trackBeam().
 
-    twiss_match: match the transverse Twiss parameters of the bunch at "start" (see twiss_match_beam).
-    "auto" (default): "golden" if the DAQ settings are loaded, the beam is from a file (file_ext) and "start" is upstream
-    of PR10571; False otherwise (a generated Gaussian bunch keeps its "moments").
-    False: no matching. True: match to the lattice Twiss at "start" (computed after the DAQ settings are loaded).
-    A dict {"beta_x", "alpha_x", "beta_y", "alpha_y"} (m, rad): match to these values.
-    "golden": match to the Twiss at "start" that the loaded optics map onto the golden injector match at PR10571
-    (golden_twiss_targets). This is the operational match point: the DAQ magnets are kept, and only the input beam
-    is changed. External beams are not matched to the machine: the 2024-12-11 IMPACT bunch has beta ~63 m,
-    alpha ~-16 at L0AFEND (BMAG ~10 vs the golden targets), and without matching its emittance grows ~100x along the linac.
-    twiss_match_lattice: if True (default), a beam match also sets the lattice's Twiss to the same targets at "start"
-    (set_lattice_twiss, through the BEGINNING element), so that tao.ele_twiss and the Twiss plots follow the matched
-    beam. Otherwise they are the lattice's own: facet2-lattice pins the Twiss at MRK0F (fixer_mrk0f, the golden
-    match) and Bmad propagates them from there both downstream and back to BEGINNING through the loaded optics, so they
-    equal those of a golden-matched beam everywhere; only other targets (a dict, True) need twiss_match_lattice.
-    (The 2024 lattice had no fixer and started from the cathode Twiss: E320_17418 beta_y 317 m at ENDL1F against the
-    beam's 24 m.) Tracking does not use the lattice Twiss.
-    n_rf_steps: RF steps per structure for all cavities (see initializeTao), 100 by default (converged for E320_17418
-    up to BEGBC20); None keeps the lattice's 1000/5000, which makes a DAQ load with the feedback ~8x slower.
+    twiss_match, twiss_match_lattice: match the transverse Twiss of the beam at "start", and set the lattice Twiss
+    (tao.ele_twiss, plots; not used by tracking) to the same targets. Case tables: docs/twiss_matching.md.
+    twiss_match: "auto" (default): "golden" if the DAQ settings are loaded, the beam is from a file (file_ext) and
+    "start" is upstream of PR10571; False otherwise. "golden": the Twiss at "start" that the loaded optics map onto
+    the golden injector match at PR10571 (golden_twiss_targets). True: the lattice Twiss at "start". A dict
+    {"beta_x", "alpha_x", "beta_y", "alpha_y"} (m, rad): these values. False: no matching.
+    twiss_match_lattice: True (default): a beam match also sets the lattice Twiss at "start" (set_lattice_twiss,
+    which switches the fixers off). It matters only for a dict: otherwise the lattice's own Twiss (fixer_mrk0f) are
+    already those of a golden-matched beam.
+    n_rf_steps: RF steps per structure for the cavities of L1-L3 (see initializeTao; L0 keeps the lattice's 5000), 100
+    by default (converged for E320_17418 up to BEGBC20); None keeps the lattice's 1000/5000 everywhere, which makes a
+    DAQ load with the feedback ~8x slower.
 
     l0a_energy_MeV: energy at the end of L0A (L0AFEND), used only with the DAQ settings. L0B is then set to keep
     125 MeV at the dogleg (before the DAQ quads are set).

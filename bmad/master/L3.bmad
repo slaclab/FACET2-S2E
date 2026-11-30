@@ -726,7 +726,10 @@ k19_8a: lcavity, rf_frequency = sbandf * 1e6, type = "10ft", l = dlwl10, cavity_
 
 ! transverse deflecting cavity (TCAV)
 
-tcy15280: lcavity, rf_frequency = sbandf * 1e6, type = "LOLA", l = 2.438/2, cavity_type = traveling_wave
+! FACET2-S2E: crab_cavity rolled 90 deg (vertical deflector), as in facet2-lattice 542817a; the regenerated deck
+! of facet2-lattice 1ef7bf6 (2026-01-23) made it an lcavity again, which accelerates instead of streaking
+!tcy15280: lcavity, rf_frequency = sbandf * 1e6, type = "LOLA", l = 2.438/2, cavity_type = traveling_wave
+tcy15280: crab_cavity, rf_frequency = sbandf * 1e6, type = "TRANS_DEFL", l = 2.438/2, tilt = pi/2
  !TCY15280 : DRIF, L=2.438/2
 
 ! ==============================================================================

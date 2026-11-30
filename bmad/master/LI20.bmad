@@ -741,7 +741,10 @@ as1er[ref] = s1er
 
 lxtcav = 40.687*in2m
 
-xtcavf: lcavity, rf_frequency = 11424 * 1e6, type = "TRANS_DEFL", l = lxtcav/2, cavity_type = traveling_wave
+! FACET2-S2E: crab_cavity (transverse deflector), as in facet2-lattice 9c0440c/542817a; the regenerated deck of
+! facet2-lattice 1ef7bf6 (2026-01-23) made it an lcavity again, which accelerates instead of streaking
+!xtcavf: lcavity, rf_frequency = 11424 * 1e6, type = "TRANS_DEFL", l = lxtcav/2, cavity_type = traveling_wave
+xtcavf: crab_cavity, rf_frequency = 11424 * 1e6, type = "TRANS_DEFL", l = lxtcav/2
 
 ! ==============================================================================
 ! BENDs

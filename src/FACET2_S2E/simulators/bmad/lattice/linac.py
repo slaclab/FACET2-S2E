@@ -102,6 +102,14 @@ def setLinacGradientAuto(tao, activeMatchStrings, targetVoltage):
     
     #See the resulting voltage gain
     voltageSum  = getEnergyChangeFromElements(tao, activeMatchStrings)
+    # With every phase at +-90 deg the net gain is ~0 (not exactly, in floating point), and the scaled gradient
+    # would be unphysical: refuse below 0.1% of the gain on crest
+    crestSum = sum(np.sum(np.abs(tao.lat_list(i, "ele.VOLTAGE", flags="-no_slaves -array_out")))
+                   for i in activeMatchStrings)
+    if not np.isfinite(voltageSum) or abs(voltageSum) < 1e-3*crestSum:
+        raise ValueError(f"The cavities {list(activeMatchStrings)[:3]}... give no net energy change at equal gradients "
+                         f"({voltageSum/1e6:.3g} MeV, {crestSum/1e6:.4g} MeV on crest; phases at +-90 deg?), so no "
+                         f"gradient gives {targetVoltage/1e6:.1f} MeV")
     
     #print(voltageSum/1e6)
     
@@ -120,7 +128,7 @@ def scaleLinacGradientAuto(tao, activeMatchStrings, targetVoltage):
     """
     activeMatchStrings = matchStringWrapper(tao, activeMatchStrings)
     voltageSum = getEnergyChangeFromElements(tao, activeMatchStrings)
-    if voltageSum == 0:
+    if not np.isfinite(voltageSum) or voltageSum == 0:
         return setLinacGradientAuto(tao, activeMatchStrings, targetVoltage)
     gradients = {i: tao.ele_gen_attribs(i)["GRADIENT"] for i in activeMatchStrings}
     for i, g in gradients.items(): tao.cmd(f'set ele {i} GRADIENT = {g*targetVoltage/voltageSum}')

@@ -26,6 +26,7 @@ The editable install (`-e`) lets the package find the lattice, configs and scrat
 | [docs/installation.md](docs/installation.md) | Installation, Git LFS and large files, working on S3DF |
 | [docs/bmad_simulations.md](docs/bmad_simulations.md) | Bmad simulations with `get_tao_from_experiment()`: beam preparation, collective effects, energy tuning and bends, all options |
 | [docs/daq_settings.md](docs/daq_settings.md) | (Optional) loading magnet and RF settings from a FACET-II DAQ scan, and what is loaded |
+| [docs/twiss_matching.md](docs/twiss_matching.md) | Twiss matching of the input beam and of the lattice Twiss: which setting does what, the golden match, the fixers |
 | [docs/api_reference.md](docs/api_reference.md) | Main functions with examples, and where each function lives in the package |
 | [tests/README.md](tests/README.md) | Test suite: categories, markers, how to run |
 | [src/Experimental_functions/PROVENANCE.md](src/Experimental_functions/PROVENANCE.md) | Origin and local changes of the third-party DAQ reader |
@@ -87,7 +88,9 @@ bmad/                    Bmad 'golden lattice': https://github.com/slaclab/facet
                          OPTICS=FACET2-28JAN2026, the version the FACET-II live model uses), plus the FACET2-S2E
                          transverse-wake variants (f2_elec_transverseWakesOn.lat.bmad, tao_transverseWakesOn.init,
                          wakefields/combined_wakes_sband.bmad); models/f2_elec/tao.init has the FF waist and
-                         spectrometer target data commented out (see the note there)
+                         spectrometer target data commented out (see the note there); XTCAVF (LI20.bmad) and
+                         TCY15280 (L3.bmad) are crab cavities again, as before facet2-lattice 1ef7bf6 made them
+                         lcavities
 docs/                    Documentation (see below)
 examples/                Example Jupyter notebooks and Python scripts
 impact/                  IMPACT‑T configuration files

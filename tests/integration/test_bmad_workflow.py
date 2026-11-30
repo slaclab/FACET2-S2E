@@ -28,6 +28,7 @@ import FACET2_S2E as qs
 from FACET2_S2E.simulators.bmad import experiment as exp
 from FACET2_S2E.simulators.bmad.energy import default_bend_fields, save_dipoles, treat_dipoles
 from FACET2_S2E.simulators.bmad.lattice.linac import matchStringWrapper
+from FACET2_S2E.simulators.bmad.lattice.set_lattice import setXTCAV
 
 pytestmark = pytest.mark.requires_tao
 
@@ -348,6 +349,22 @@ class TestExperimentDatabase:
         assert tao.ele_gen_attribs("XC10721")["BL_KICK"] == pytest.approx(-2e-4)       # kG m -> T m
         assert tao.ele_gen_attribs("XC10121")["BL_KICK"] == xc_before        # before the dogleg: off by default
 
+    def test_l0a_energy_without_quad_fields(self, tao, capsys):
+        """An RF-only DAQ (no QA10361/71 fields, or only NaN shots): the L0A energy comes from the KLYS ADES split."""
+        ds = make_fake_dataset(tao)
+        (lst_a, key_a), (lst_b, key_b) = (exp.bmad_quad_to_pv_map[q] for q in exp.L0A_ENERGY_QUADS)
+        only_b = exp.get_l0a_energy_from_quads(tao, ds, quads=exp.L0A_ENERGY_QUADS[1:])
+        ds._data["scalars"][lst_a].pop(key_a)
+        assert exp.get_l0a_energy_from_quads(tao, ds) == pytest.approx(only_b)     # the other quad alone
+        ds._data["scalars"][lst_b][key_b] = np.array([np.nan, np.nan])
+        assert exp.get_l0a_energy_from_quads(tao, ds) is None
+        qs.edit_energy_tao_based_on_experiment_database(tao, ds)
+        assert "no DAQ fields for the L0A quads" in capsys.readouterr().out
+        l0a_split = P0C(tao, "L0AFEND")
+        qs.edit_energy_tao_based_on_experiment_database(tao, ds, l0a_energy_MeV=None)
+        assert P0C(tao, "L0AFEND") == pytest.approx(l0a_split, rel=1e-9)
+        assert P0C(tao, "BX10661") == pytest.approx(125e6, rel=1e-4)
+
     def test_correctors_from_beginning(self, tao):
         qs.edit_tao_based_on_experiment_database(tao, make_fake_dataset(tao), correctors_coef=-0.1, correctors_from_beg=True)
         assert tao.ele_gen_attribs("XC10121")["BL_KICK"] == pytest.approx(-3e-5)
@@ -393,6 +410,16 @@ class TestPerKlystronRF:
         qs.scaleLinacGradientAuto(tao, "L2", 4.0e9)
         assert tao.ele_gen_attribs(names[0])["GRADIENT"]/tao.ele_gen_attribs(names[1])["GRADIENT"] == pytest.approx(r0)
         assert P0C(tao, "ENDL2F") - P0C(tao, "BEGL2F") == pytest.approx(4.0e9, rel=1e-4)
+
+    def test_no_net_gain_raises(self, tao):
+        """Phases at 90 deg: no gradient gives the energy gain (the net gain is ~1e-5 of the crest gain, not 0)."""
+        qs.setLinacPhase(tao, "L2", 90.0)
+        with pytest.raises(ValueError, match="no net energy change"):
+            qs.setLinacGradientAuto(tao, "L2", 4.0e9)
+        for c in map(str, matchStringWrapper(tao, "L2")):
+            tao.cmd(f"set ele {c} GRADIENT = 0")
+        with pytest.raises(ValueError, match="no net energy change"):            # falls back to equal gradients
+            qs.scaleLinacGradientAuto(tao, "L2", 4.0e9)
 
     def extended_dataset(self, tao):
         """per_klystron_dataset + the extended-DAQ lists: ENLD per klystron (19-8 only there), ONBEAM10."""
@@ -442,6 +469,27 @@ class TestPerKlystronRF:
         assert 360*tao.ele_gen_attribs("L0BF")["PHI0"] == pytest.approx(-15.0)
         assert "12-2" in tao.daq_rf["L2"]["missing"] and "12-4" not in tao.daq_rf["L2"]["missing"]
         assert P0C(tao, "ENDL2F") == pytest.approx(4.5e9, rel=1e-3)
+
+    def test_no_finite_phase_or_status(self, tao):
+        """Extended DAQ with PVs that have no finite shot: no SBST or klystron PDES -> the klystron is off ("missing");
+        no ONBEAM10 (and no TACT table) -> the AMPL rule, or off with rf_on_off="ONBEAM"."""
+        ds = self.extended_dataset(tao)
+        nan = np.array([np.nan, np.nan])
+        sc = ds._data["scalars"]
+        sc["nonBSA_List_LINAC_SBST"]["LI12_SBST_1_PDES"] = nan                  # the whole sector
+        sc["nonBSA_List_LINAC_L2KLYS"]["LI13_KLYS_41_PDES"] = nan
+        sc["nonBSA_List_LINAC_ONBEAM"]["FCUDKLYS_LI14_2_ONBEAM10_RVAL"] = nan
+        sc["nonBSA_List_LINAC_ONBEAM"].pop("FCUDKLYS_LI14_3_ONBEAM10_RVAL")
+        qs.edit_energy_tao_based_on_experiment_database(tao, ds)
+        rf = tao.daq_rf["L2"]
+        assert {f"12-{k}" for k in range(1, 9)} | {"13-4"} <= set(rf["missing"])
+        assert tao.ele_gen_attribs("K12_1A")["GRADIENT"] == 0 and tao.ele_gen_attribs("K13_4A")["GRADIENT"] == 0
+        assert rf["on_off"]["14-2"] == rf["on_off"]["14-3"] == "AMPL" and rf["on_off"]["14-1"] == "ONBEAM"
+        assert not {"14-2", "14-3"} & set(rf["off"] + rf["missing"])
+        assert P0C(tao, "ENDL2F") == pytest.approx(4.5e9, rel=1e-3)
+        qs.edit_energy_tao_based_on_experiment_database(tao, ds, rf_on_off="ONBEAM")
+        rf = tao.daq_rf["L2"]
+        assert rf["on_off"]["14-2"] == rf["on_off"]["14-3"] == "not recorded" and {"14-2", "14-3"} <= set(rf["off"])
 
     def test_linac_without_klystrons_raises(self, tao):
         ds = self.per_klystron_dataset(tao)
@@ -508,13 +556,28 @@ class TestL2VirtualMatch:
 
 class TestRFSteps:
     def test_override_default_and_lattice_values(self, tao, s2e_root):
-        cavities = ("L0BF", "K11_4A", "K15_1A")
-        assert {tao.ele_gen_attribs(e)["N_RF_STEPS"] for e in cavities} == {N_RF_STEPS}
+        cavities, l0 = ("K11_4A", "K15_1A"), ("L0AF", "L0BF")
+        steps = lambda eles: {tao.ele_gen_attribs(e)["N_RF_STEPS"] for e in eles}
+        assert steps(cavities) == {N_RF_STEPS} and steps(l0) == {5000}       # L0 keeps the lattice's 5000
         tao = qs.initializeTao(filePath=s2e_root, verbose=False, autoLoadActiveFile=False)
-        assert {tao.ele_gen_attribs(e)["N_RF_STEPS"] for e in cavities} == {100}
+        assert steps(cavities) == {100} and steps(l0) == {5000}
+        tao = qs.initializeTao(filePath=s2e_root, verbose=False, autoLoadActiveFile=False, n_rf_steps=8000)
+        assert steps(cavities) == steps(l0) == {8000}
         tao = qs.initializeTao(filePath=s2e_root, verbose=False, autoLoadActiveFile=False, n_rf_steps=None)
-        assert tao.ele_gen_attribs("L0BF")["N_RF_STEPS"] == 5000       # facet2-lattice: 5000 in L0 and LI11
-        assert tao.ele_gen_attribs("K15_1A")["N_RF_STEPS"] == 1000      # 1000 elsewhere
+        assert steps(l0) == {5000}                                           # facet2-lattice: 5000 in L0 and LI11
+        assert steps(["K15_1A"]) == {1000}                                   # 1000 elsewhere
+
+
+class TestDeflectors:
+    def test_transverse_deflectors_are_crab_cavities(self, tao):
+        """XTCAVF, TCY15280 (vertical, rolled 90 deg) and TCY10490 are crab cavities: a voltage streaks the beam
+        and does not change the reference energy (facet2-lattice 1ef7bf6 had made XTCAVF and TCY15280 lcavities)."""
+        for name, tilt in (("XTCAVF", 0.0), ("TCY15280", np.pi/2), ("TCY10490", np.pi/2)):
+            assert tao.ele_head(name)["key"] == "Crab_Cavity", name
+            assert tao.ele_gen_attribs(name)["TILT"] == pytest.approx(tilt), name
+        p_end = P0C(tao, "END")
+        setXTCAV(tao, 20e6, 0.0)
+        assert P0C(tao, "END") == pytest.approx(p_end, rel=1e-12)
 
 
 class TestLatticeTwiss:
@@ -549,13 +612,23 @@ class TestBC20SextupoleTune:
         p = 0.99*P0C(tao, "BEGBC20")
         qs.make_simple_bunch_standalone(N=400, meanPzMeV=p*1e-6, moments=[30e-6, 3e-6, 30e-6, 3e-6, 50e-6, 0.01*p],
                                         charge=1.6e-9, save_path=path)
-        beam_file, track_type = tao.beam_init(0)["position_file"], tao.tao_global()["track_type"]
+        # the caller tracks its own beam (300 particles) in beam mode
+        qs.make_simple_bunch_standalone(N=300, meanPzMeV=p*1e-6, moments=[30e-6, 3e-6, 30e-6, 3e-6, 50e-6, 0.01*p],
+                                        charge=1.6e-9, save_path=path + "_caller")
+        tao.cmd(f"set beam_init position_file = {path}_caller.h5")
+        tao.cmd("reinit beam")
+        tao.cmd("set beam_init track_start = BEGBC20")
+        tao.cmd("set beam_init track_end = ENDBC20")
+        tao.cmd("set global track_type = beam")
         result = qs.tune_bc20_sextupole_offsets(tao, beam=ParticleGroup(path + ".h5"), n_particles=400)
         assert result["eps_n_after"][0] < 0.7*result["eps_n_before"][0]    # 28.9 -> 17.3 um for this beam
         for name, dx in result["x_offsets_m"].items():
             assert abs(dx) <= 2e-3 + 1e-12
             assert tao.ele_gen_attribs(name)["X_OFFSET"] == pytest.approx(dx)
-        assert tao.beam_init(0)["position_file"] == beam_file and tao.tao_global()["track_type"] == track_type
+        assert tao.beam_init(0)["position_file"] == f"{path}_caller.h5" and tao.tao_global()["track_type"] == "beam"
+        assert (tao.beam(0)["track_start"], tao.beam(0)["track_end"]) == ("BEGBC20", "ENDBC20")
+        assert len(tao.bunch1("ENDBC20", "x")) == 300                     # the caller's beam, tracked again
+        tao.cmd("set global track_type = single")
 
     @pytest.mark.slow
     def test_tune_xy_centres_y_offsets(self, tao, s2e_root):
@@ -569,7 +642,10 @@ class TestBC20SextupoleTune:
         tao.cmd("set ele S2EL Y_OFFSET = 1e-3")
         try:
             beam = ParticleGroup(path + ".h5")
+            tao.cmd("set global lattice_calc_on = F")                       # kept off for the caller
             only_x = qs.tune_bc20_sextupole_offsets(tao, beam=beam, n_particles=400)
+            assert tao.tao_global()["lattice_calc_on"] is False and tao.tao_global()["track_type"] == "single"
+            tao.cmd("set global lattice_calc_on = T")
             assert "y_offsets_m" not in only_x and tao.ele_gen_attribs("S2EL")["Y_OFFSET"] == pytest.approx(1e-3)
             xy = qs.tune_bc20_sextupole_offsets(tao, beam=beam, n_particles=400, planes="xy")
             assert set(xy["x_offsets_m"]) == set(xy["y_offsets_m"]) == set(qs.BC20_TUNE_SEXTUPOLES)
