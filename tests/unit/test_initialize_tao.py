@@ -31,7 +31,6 @@ class TestInitializeTao:
         
         mock_tao_instance = Mock()
         mock_tao_instance.cmd = Mock()
-        mock_tao_instance.ele_gen_attribs.return_value = {"N_RF_STEPS": 5000}   # read for L0AF/L0BF
         mock_tao_class.return_value = mock_tao_instance
         mock_pg.return_value = Mock()
         
@@ -61,7 +60,6 @@ class TestInitializeTao:
         
         mock_tao_instance = Mock()
         mock_tao_instance.cmd = Mock()
-        mock_tao_instance.ele_gen_attribs.return_value = {"N_RF_STEPS": 5000}   # read for L0AF/L0BF
         mock_tao_class.return_value = mock_tao_instance
         mock_pg.return_value = Mock()
         
@@ -91,7 +89,6 @@ class TestInitializeTao:
         
         mock_tao_instance = Mock()
         mock_tao_instance.cmd = Mock()
-        mock_tao_instance.ele_gen_attribs.return_value = {"N_RF_STEPS": 5000}   # read for L0AF/L0BF
         mock_tao_class.return_value = mock_tao_instance
         mock_pg.return_value = Mock()
         mock_modify_save.return_value = None
@@ -136,7 +133,6 @@ class TestInitializeTao:
         
         mock_tao_instance = Mock()
         mock_tao_instance.cmd = Mock()
-        mock_tao_instance.ele_gen_attribs.return_value = {"N_RF_STEPS": 5000}   # read for L0AF/L0BF
         mock_tao_class.return_value = mock_tao_instance
         mock_pg.return_value = Mock()
         mock_run_impact.return_value = None
@@ -165,7 +161,6 @@ class TestInitializeTao:
         
         mock_tao_instance = Mock()
         mock_tao_instance.cmd = Mock()
-        mock_tao_instance.ele_gen_attribs.return_value = {"N_RF_STEPS": 5000}   # read for L0AF/L0BF
         mock_tao_class.return_value = mock_tao_instance
         mock_pg.return_value = Mock()
         mock_modify_save.return_value = None
@@ -201,7 +196,6 @@ class TestInitializeTao:
         
         mock_tao_instance = Mock()
         mock_tao_instance.cmd = Mock()
-        mock_tao_instance.ele_gen_attribs.return_value = {"N_RF_STEPS": 5000}   # read for L0AF/L0BF
         mock_tao_class.return_value = mock_tao_instance
         mock_pg.return_value = Mock()
         
@@ -230,7 +224,6 @@ class TestInitializeTao:
         
         mock_tao_instance = Mock()
         mock_tao_instance.cmd = Mock()
-        mock_tao_instance.ele_gen_attribs.return_value = {"N_RF_STEPS": 5000}   # read for L0AF/L0BF
         mock_tao_class.return_value = mock_tao_instance
         mock_pg.return_value = Mock()
         mock_set_lattice.return_value = None
@@ -256,7 +249,6 @@ class TestInitializeTao:
         
         mock_tao_instance = Mock()
         mock_tao_instance.cmd = Mock()
-        mock_tao_instance.ele_gen_attribs.return_value = {"N_RF_STEPS": 5000}   # read for L0AF/L0BF
         mock_tao_class.return_value = mock_tao_instance
         mock_pg.return_value = Mock()
         
@@ -283,7 +275,6 @@ class TestInitializeTao:
         
         mock_tao_instance = Mock()
         mock_tao_instance.cmd = Mock()
-        mock_tao_instance.ele_gen_attribs.return_value = {"N_RF_STEPS": 5000}   # read for L0AF/L0BF
         mock_tao_class.return_value = mock_tao_instance
         mock_pg.return_value = Mock()
         

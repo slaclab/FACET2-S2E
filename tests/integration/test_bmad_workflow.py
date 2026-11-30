@@ -28,6 +28,7 @@ import FACET2_S2E as qs
 from FACET2_S2E.simulators.bmad import experiment as exp
 from FACET2_S2E.simulators.bmad.energy import default_bend_fields, save_dipoles, treat_dipoles
 from FACET2_S2E.simulators.bmad.lattice.linac import matchStringWrapper
+from FACET2_S2E.simulators.bmad.core import L0_N_RF_STEPS
 from FACET2_S2E.simulators.bmad.lattice.set_lattice import setXTCAV
 
 pytestmark = pytest.mark.requires_tao
@@ -564,7 +565,7 @@ class TestRFSteps:
         tao = qs.initializeTao(filePath=s2e_root, verbose=False, autoLoadActiveFile=False, n_rf_steps=8000)
         assert steps(cavities) == steps(l0) == {8000}
         tao = qs.initializeTao(filePath=s2e_root, verbose=False, autoLoadActiveFile=False, n_rf_steps=None)
-        assert steps(l0) == {5000}                                           # facet2-lattice: 5000 in L0 and LI11
+        assert steps(l0) == {L0_N_RF_STEPS}                                  # facet2-lattice: 5000 in L0 and LI11
         assert steps(["K15_1A"]) == {1000}                                   # 1000 elsewhere
 
 
