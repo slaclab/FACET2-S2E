@@ -48,12 +48,17 @@ def get_tao_from_experiment(experiment="", scan_number="", date="", start='L0AFE
                             desired_beam_energies_for_the_feedback=None, desired_P0Cs_MeV=[None,None,None,None], grid_size=[32,32,32], lsc_method="slice", csr_method="1_dim", n_bin=32,
                             edited_bunch_energy_at_checkpoints_MeV=[None, None, None, None], beam_edits=True, twiss_match="auto", l0a_energy_MeV="quads", l2_match="auto",
                             daq_sextupole_offsets=True, keep_magnet_fields=True, bc20_sextupole_tune="auto", twiss_match_lattice=True,
-                            n_rf_steps=100, daq_linac_quads=True, rf_amplitude="auto", rf_on_off="auto"):
+                            n_rf_steps=100, daq_linac_quads=True, rf_amplitude="auto", rf_on_off="auto", step=None, l1_phase="auto"):
     '''
     experiment: "BEAMPHYS" is an example.
     scan_number: DAQ scan number. "14438" is an example.
     date: the date when the scan was taken in a specific form. "/2026/20260121" is an example.
     daq_root: root folder of the FACET-II DAQ data. If None, the FACET2_DAQ_ROOT environment variable is used.
+    step: load one step of a scan DAQ: every setting is the mean over the shots of that step (select_daq_step).
+    None (default): the mean over all shots, with a warning if the DAQ has more than one step.
+    l1_phase: the L1 phase. "auto" (default): FB_FAST_PACT of 11-1/11-2 if the DAQ records it (the phase the L1
+    feedback reports, which the live model uses; SSSB_PDES stays -18.03 deg while PACT moves), else SSSB_PDES.
+    "PACT", "PDES", or a number of degrees. See get_l1_phase; the value used is in tao.daq_l1_phase.
 
     start: where the simulation starts. This 1) can affect the initial bunch energy (see "energy"), 2) determines the start for the energy_edit_on_beam and run_initialized_sim functions.
     finish: determines the finish for the energy_edit_on_beam and run_initialized_sim functions.
@@ -153,12 +158,14 @@ def get_tao_from_experiment(experiment="", scan_number="", date="", start='L0AFE
 
     bc20_sextupole_tune: "auto" (default): True if the DAQ magnets are loaded and energy_edit_on_beam is True (the
     feedback gives a tracked beam), and "start" is upstream of BEGBC20; False otherwise.
-    If True, the beam is tracked from "start" to BEGBC20 with the settings of this call (e.g. wakes), and the x offsets
-    of the W-chicane sextupoles are fitted within +-2 mm to minimize the projected emittances after BC20
-    (tune_bc20_sextupole_offsets), as the operators tune the dispersion with the movers. The fitted offsets replace
-    the DAQ mover readbacks (daq_sextupole_offsets). A dict is passed to tune_bc20_sextupole_offsets as keyword
-    arguments (e.g. {"max_offset": 4e-3}; {"planes": "xy"} also fits the y offsets, whose mover zero is unknown too,
-    instead of keeping the DAQ y readbacks). The result is stored in tao.bc20_tune_result.
+    If True, the beam is tracked from "start" to BEGBC20 with the settings of this call (e.g. wakes), and the x and y
+    offsets of the W-chicane sextupoles are fitted within +-2 mm to minimize the projected emittances after BC20
+    (tune_bc20_sextupole_offsets with planes="xy"), as the operators tune the dispersion with the movers. The fitted
+    offsets replace the DAQ mover readbacks (daq_sextupole_offsets), whose zero relative to the beam is unknown in
+    both planes: with the x offsets alone, the DAQ y readbacks left 11.5 mm of vertical dispersion and eps_ny 100 um
+    at the IP for E300_16599 (13 um with both planes). A dict is passed to tune_bc20_sextupole_offsets as keyword
+    arguments (e.g. {"max_offset": 4e-3}; {"planes": "x"} keeps the DAQ y readbacks). The result is stored in
+    tao.bc20_tune_result.
 
     keep_magnet_fields: if True (default), the fields of the quads, sextupoles and correctors are fixed (Bmad
     field_master = T, see fixMagnetFields) once they are set (DAQ readbacks or lattice config, then l2_match), so that the
@@ -185,15 +192,18 @@ def get_tao_from_experiment(experiment="", scan_number="", date="", start='L0AFE
     # copy the experiment data
     if experiment!="" and scan_number!="":
         ds = DATASET("", experiment, scan_number, pathfull = daq_scan_path(experiment, date, daq_root))
+        select_daq_step(ds, step)
         # check if magnets data is not needed. Dogleg energy is always 125 MeV (maybe need to change to the mean of 'BEND_IN10_661_BDES' and 'BEND_IN10_751_BDES' (they are in GeV), so that the magnet strengths are actually correct)
         if edit_only_energy_from_exp:
             tao = edit_energy_tao_based_on_experiment_database(tao, ds, l0a_energy_MeV=l0a_energy_MeV,
-                                                               rf_amplitude=rf_amplitude, rf_on_off=rf_on_off)
+                                                               rf_amplitude=rf_amplitude, rf_on_off=rf_on_off, l1_phase=l1_phase)
         else:
             tao = edit_tao_based_on_experiment_database(tao, ds, correctors_coef=correctors_coef, correctors_from_beg=correctors_from_beg,
                                                         l0a_energy_MeV=l0a_energy_MeV, sextupole_offsets=daq_sextupole_offsets,
-                                                        linac_quads=daq_linac_quads, rf_amplitude=rf_amplitude, rf_on_off=rf_on_off)
+                                                        linac_quads=daq_linac_quads, rf_amplitude=rf_amplitude, rf_on_off=rf_on_off,
+                                                        l1_phase=l1_phase)
             dipoleEnergies_MeV = save_dipole_energies_from_the_DAQ_database(ds)
+        tao.daq_step = step
 
     if tune_dipoles_to_125_335_4500_10000_MeV:
         dipoleEnergies_MeV = [125, 335, 4500, 10000]
@@ -261,7 +271,7 @@ def get_tao_from_experiment(experiment="", scan_number="", date="", start='L0AFE
     if bc20_sextupole_tune:
         trackBeam(tao, filepath=filepath, trackStart=start, trackEnd="BEGBC20", autoLoadActiveFile=False)
         tao.bc20_tune_result = tune_bc20_sextupole_offsets(
-            tao, verbose=verbose, **(bc20_sextupole_tune if isinstance(bc20_sextupole_tune, dict) else {}))
+            tao, verbose=verbose, **{"planes": "xy", **(bc20_sextupole_tune if isinstance(bc20_sextupole_tune, dict) else {})})
 
     # run the sim and save the bunch
     if run:
@@ -403,18 +413,64 @@ sextupole_offsets_y_from_daq = [['nonBSA_List_S20Magnets', 'SIOC_SYS1_ML00_AO557
 
 
 # reading the DAQ
-def _daq_mean(database, lst, key):
+def _daq_mean(database, lst, key, drop_zeros=False):
     """Mean of the finite shots of PV `key` in DAQ list `lst`; None if the list or the PV is missing or no shot is
     finite. A shot whose read failed is NaN in every PV of its list (E300_16599: 4 of 500 shots), and the extended
     DAQ (F2_DAQ_S2E, 2026-11) saves a PV it could not read as NaN (metadata.<list>.failed_PVs). Zeros can be saved as
-    integers (uint8), so the values are cast to float.
+    integers (uint8), so the values are cast to float. drop_zeros: also skip exact zeros, for BSA PVs whose missed
+    samples are saved as 0 (KLYS_LI11_x1_FB_FAST_PACT: 1-3% of the shots in the 2026-11 DAQs).
     """
     d = database._data["scalars"].get(lst)
     if d is None or key not in d:
         return None
     v = np.asarray(d[key], dtype=float).ravel()
-    v = v[np.isfinite(v)]
+    v = v[np.isfinite(v) & ((v != 0) if drop_zeros else True)]
     return float(v.mean()) if v.size else None
+
+
+def daq_steps(database):
+    """The scan steps recorded in a DAQ dataset (sorted unique values of scalars["steps"]); [] if it has none."""
+    steps = database._data["scalars"].get("steps")
+    if steps is None:
+        return []
+    steps = np.asarray(steps, dtype=float).ravel()
+    return sorted({int(s) for s in steps[np.isfinite(steps)]})
+
+
+def select_daq_step(database, step):
+    """Restrict a DAQ dataset to the shots of one scan step, in place, and return it.
+
+    Every per-shot array of the scalar lists (BSA and non-BSA lists: one value per shot, aligned with
+    scalars["steps"]) and scalars["steps"] itself keep only the shots with steps == step. Arrays of another length
+    (the SCP BPM lists, the common indices) are left alone; the loader does not use them.
+    step=None leaves the dataset as it is, and warns if it has more than one step: the loader then averages every
+    setting over all steps, which for a scan of a phase or a magnet is a state the machine was never in
+    (BEAMPHYS_19874, L2 phase scan of 30 steps: the SBST mean is -41.5 deg, the steps go -49.1 ... -34.1 deg).
+    The chosen step is stored as database.daq_step.
+    """
+    steps = daq_steps(database)
+    if step is None:
+        if len(steps) > 1:
+            print(f"Warning: the DAQ has {len(steps)} scan steps ({steps[0]}...{steps[-1]}) and no step was chosen: every "
+                  f"setting is the mean over all of them. Pass step=<n> to load one step.")
+        return database
+    sc = database._data["scalars"]
+    if not steps:
+        raise ValueError(f"step={step}: the DAQ has no scalars['steps']")
+    all_steps = np.asarray(sc["steps"], dtype=float).ravel()
+    sel = all_steps == step
+    if not sel.any():
+        raise ValueError(f"step={step} has no shots; the DAQ has steps {steps}")
+    for lst, d in sc.items():
+        if not isinstance(d, dict):
+            continue
+        for pv, v in d.items():
+            x = np.asarray(v)
+            if x.ndim >= 1 and x.shape[0] == len(all_steps):
+                d[pv] = x[sel]
+    sc["steps"] = all_steps[sel]
+    database.daq_step = step
+    return database
 
 
 def _daq_entry(database, entry):
@@ -494,11 +550,37 @@ def _daq_value(database, key, lists):
     return None
 
 
-def get_l1_phase(database):
-    """Read the L1 cavity phase (KLYS:LI11:11:SSSB_PDES) from the database: nonBSA_List_LINAC_SBST (DAQs from
-    about June 2026) or the deprecated nonBSA_List_LINAC_KLYS.
+L1_PACT_LIST = "BSA_List_S11RF"
+L1_PACT_PVS = ("KLYS_LI11_11_FB_FAST_PACT", "KLYS_LI11_21_FB_FAST_PACT")
+
+
+def l1_phase_from_daq(database, source="auto"):
+    """(phase [deg], source used) of the L1 cavities from the DAQ; see get_l1_phase. The source is "PACT", "PDES" or
+    "given" (a number was passed); the phase is None if the chosen source is not in the DAQ."""
+    if not isinstance(source, str):
+        return float(source), "given"
+    source = source.upper()
+    if source not in ("AUTO", "PACT", "PDES"):
+        raise ValueError(f'l1_phase must be "auto", "PACT", "PDES" or a number of degrees, not {source!r}')
+    if source in ("AUTO", "PACT"):
+        pact = [v for v in (_daq_mean(database, L1_PACT_LIST, pv, drop_zeros=True) for pv in L1_PACT_PVS) if v is not None]
+        if pact or source == "PACT":
+            return (float(np.mean(pact)) if pact else None), "PACT"
+    return _daq_value(database, 'KLYS_LI11_11_SSSB_PDES', ["nonBSA_List_LINAC_SBST", "nonBSA_List_LINAC_KLYS"]), "PDES"
+
+
+def get_l1_phase(database, source="auto"):
+    """Read the L1 cavity phase [deg] from the DAQ database.
+
+    source: "PACT": the mean KLYS:LI11:11/21:FB_FAST_PACT (BSA_List_S11RF), the phase that the L1 fast feedback reports;
+    "PDES": KLYS:LI11:11:SSSB_PDES (nonBSA_List_LINAC_SBST, DAQs from about June 2026, or the deprecated
+    nonBSA_List_LINAC_KLYS); "auto" (default): PACT if the DAQ has it, else PDES. A number is returned as it is.
+    PACT is the operating phase: the live model's own L1 phase, atan2(AO925, AO921) of SIOC:SYS1:ML02 (in
+    nonBSA_List_LINAC_FB_LEM), equals it within 0.07 deg at every step of BEAMPHYS_19874 (-19.0 ... -19.6 deg) and in
+    TEST_19872 (-21.9 deg), while SSSB_PDES reads -18.03 deg in every 2026 DAQ (E300_16612: PACT -28.2 deg).
+    Exact zeros in PACT are missed BSA samples and are skipped. Returns None if the source is not in the DAQ.
     """
-    return _daq_value(database, 'KLYS_LI11_11_SSSB_PDES', ["nonBSA_List_LINAC_SBST", "nonBSA_List_LINAC_KLYS"])
+    return l1_phase_from_daq(database, source)[0]
 
 
 def get_l2_phase(database):
@@ -816,13 +898,15 @@ def set_daq_linac_quads(tao, database, readback="BACT", max_bact_bdes_difference
 ### Lattice edit functions
 
 def edit_tao_based_on_experiment_database(tao, dataset, correctors_coef=-1/10, correctors_from_beg=False, l0a_energy_MeV="quads",
-                                          sextupole_offsets=True, linac_quads=True, rf_amplitude="auto", rf_on_off="auto"):
+                                          sextupole_offsets=True, linac_quads=True, rf_amplitude="auto", rf_on_off="auto",
+                                          l1_phase="auto"):
     '''
     - Bend settings are disabled because setting B_FIELD in BMAD changes the positions of all downstream elements.
     - Correctors may be either all enabled (with correctors_coef != 0), enabled only from the dogleg beginning (correctors_from_beg=False), or turned off (correctors_coef=0).
     - linac_quads: if the DAQ records the linac quads (has_daq_linac_quads, extended DAQ from 2026-11), set them
       too (set_daq_linac_quads; result in tao.daq_linac_quads, else None).
     - PVs without a finite value (failed reads) keep the lattice value, with a warning; the injector RF must exist.
+    - The RF (and l1_phase, l0a_energy_MeV, rf_amplitude, rf_on_off): see edit_energy_tao_based_on_experiment_database.
     Cavities:
     - The phase set to all klystrons is the same (for a given cavity). But the EPICS databases suggest that in experiment there are two klystrons with +- large phase offset. It is disregarded here.
     - The voltage is also the same, and is tuned to match the default 125, 335, 4500, 10000 MeV.
@@ -836,7 +920,7 @@ def edit_tao_based_on_experiment_database(tao, dataset, correctors_coef=-1/10, c
 
     # energies first: the quad fields below are converted to K1 at the lattice energy
     tao = edit_energy_tao_based_on_experiment_database(tao, dataset, l0a_energy_MeV=l0a_energy_MeV,
-                                                       rf_amplitude=rf_amplitude, rf_on_off=rf_on_off)
+                                                       rf_amplitude=rf_amplitude, rf_on_off=rf_on_off, l1_phase=l1_phase)
 
     missing = []
     for k, v in bmad_quad_to_pv_map.items():
@@ -950,9 +1034,13 @@ def save_dipole_energies_from_the_DAQ_database(dataset):
     return bendEnergiesMeV
 
 
-def edit_energy_tao_based_on_experiment_database(tao, dataset, l0a_energy_MeV="quads", rf_amplitude="auto", rf_on_off="auto"):
+def edit_energy_tao_based_on_experiment_database(tao, dataset, l0a_energy_MeV="quads", rf_amplitude="auto", rf_on_off="auto",
+                                                l1_phase="auto"):
     '''
     Cavities:
+    - L1: one phase for all cavities, from get_l1_phase(dataset, l1_phase): "auto" (default) = FB_FAST_PACT if the DAQ
+      records it, else SSSB_PDES; "PACT", "PDES", or a number of degrees. The value and its source are in
+      tao.daq_l1_phase.
     - L2, L3: with the per-klystron DAQ lists (has_per_klystron_rf), every klystron gets its own phase (SBST PDES +
       KLYS PDES) and relative voltage (ENLD with the extended DAQ, else AMPL; rf_amplitude), on/off from the on-beam
       status where recorded (rf_on_off), see set_linac_rf_per_klystron; the result is in tao.daq_rf. If the DAQ has
@@ -999,7 +1087,13 @@ def edit_energy_tao_based_on_experiment_database(tao, dataset, l0a_energy_MeV="q
         eb = tao.ele_gen_attribs('BX10661')["P0C"]
         tao.cmd(f'set ele L0BF VOLTAGE = {tao.ele_gen_attribs("L0BF")["VOLTAGE"]*(edited_energy_dogleg_MeV*1e6 - ea)/(eb - ea)}')
 
-    setLinacPhase(tao, "L1", get_l1_phase(dataset))
+    phase, source = l1_phase_from_daq(dataset, l1_phase)
+    if phase is None:
+        raise ValueError(f"The DAQ has no L1 phase ({'KLYS_LI11_x1_FB_FAST_PACT' if source == 'PACT' else 'KLYS_LI11_11_SSSB_PDES'}); "
+                         "pass l1_phase=<degrees>")
+    tao.daq_l1_phase = {"phase_deg": phase, "source": source,
+                        "SSSB_PDES": l1_phase_from_daq(dataset, "PDES")[0], "FB_FAST_PACT": l1_phase_from_daq(dataset, "PACT")[0]}
+    setLinacPhase(tao, "L1", phase)
     setLinacGradientAuto(tao, "L1", (335-125)*1e6)
     gains = {"L2": (4500-335)*1e6, "L3": (10000-4500)*1e6}
     if has_per_klystron_rf(dataset):

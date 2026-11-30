@@ -59,3 +59,57 @@ def test_s11_magnets_use_readbacks():
         for k, (lst, pv) in pv_map.items():
             if lst == "nonBSA_List_S11":
                 assert pv.endswith("_BACT"), (k, pv)
+
+
+class _ScanDataset:
+    """A scan DAQ: scalars["steps"] per shot, lists of per-shot arrays, and an SCP-like array of another length."""
+    def __init__(self, steps, lists):
+        self._data = {"scalars": {"steps": np.asarray(steps, dtype=float), **lists}}
+
+
+def test_daq_steps_and_select_one_step(capsys):
+    ds = _ScanDataset([1, 1, 2, 2, 3], {
+        "nonBSA_List_LINAC_SBST": {"LI12_SBST_1_PDES": np.array([-49.0, -49.0, -48.5, -48.5, -48.0])},
+        "BSA_List_S11RF": {"KLYS_LI11_11_FB_FAST_PACT": np.array([-19.6, -19.7, -19.4, 0.0, -19.3])},
+        "SCP_BPM_List_S20": {"BPMS_LI20_2050_X": np.arange(7.0)}})
+    assert qs.daq_steps(ds) == [1, 2, 3]
+    assert qs.select_daq_step(ds, None) is ds                    # no step: unchanged, with a warning
+    assert "3 scan steps" in capsys.readouterr().out
+    assert len(ds._data["scalars"]["nonBSA_List_LINAC_SBST"]["LI12_SBST_1_PDES"]) == 5
+    with pytest.raises(ValueError, match="no shots"):
+        qs.select_daq_step(ds, 4)
+    qs.select_daq_step(ds, 2)
+    sc = ds._data["scalars"]
+    assert ds.daq_step == 2 and qs.daq_steps(ds) == [2]
+    assert exp._daq_mean(ds, "nonBSA_List_LINAC_SBST", "LI12_SBST_1_PDES") == pytest.approx(-48.5)
+    assert list(sc["BSA_List_S11RF"]["KLYS_LI11_11_FB_FAST_PACT"]) == [-19.4, 0.0]
+    assert len(sc["SCP_BPM_List_S20"]["BPMS_LI20_2050_X"]) == 7    # other length: left alone
+
+
+def test_daq_without_steps():
+    ds = _ScanDataset([], {})
+    ds._data["scalars"].pop("steps")
+    assert qs.daq_steps(ds) == []
+    assert qs.select_daq_step(ds, None) is ds
+    with pytest.raises(ValueError, match="no scalars"):
+        qs.select_daq_step(ds, 1)
+
+
+def test_l1_phase_sources():
+    pdes = {"nonBSA_List_LINAC_SBST": {"KLYS_LI11_11_SSSB_PDES": np.array([-18.03, -18.03, -18.03])}}
+    pact = {"BSA_List_S11RF": {"KLYS_LI11_11_FB_FAST_PACT": np.array([-21.8, 0.0, -21.9]),     # 0: missed BSA sample
+                               "KLYS_LI11_21_FB_FAST_PACT": np.array([-21.85, -21.85, np.nan])}}
+    both = _ScanDataset([1, 1, 1], {**pdes, **pact})
+    assert qs.get_l1_phase(both) == pytest.approx(np.mean([-21.85, -21.85]))     # auto: PACT, zeros skipped
+    assert exp.l1_phase_from_daq(both, "auto")[1] == "PACT"
+    assert qs.get_l1_phase(both, "pdes") == pytest.approx(-18.03)
+    assert exp.l1_phase_from_daq(both, -20)[0] == -20.0 and exp.l1_phase_from_daq(both, -20)[1] == "given"
+    only_pdes = _ScanDataset([1, 1, 1], pdes)
+    assert exp.l1_phase_from_daq(only_pdes) == (pytest.approx(-18.03), "PDES")   # auto falls back to PDES
+    assert qs.get_l1_phase(only_pdes, "PACT") is None
+    old = _ScanDataset([1, 1], {"nonBSA_List_LINAC_KLYS": {"KLYS_LI11_11_SSSB_PDES": np.array([-20.0, -20.0])}})
+    assert qs.get_l1_phase(old) == pytest.approx(-20.0)                          # deprecated list
+    zeros = _ScanDataset([1, 1], {**pdes, "BSA_List_S11RF": {pv: np.zeros(2) for pv in exp.L1_PACT_PVS}})
+    assert exp.l1_phase_from_daq(zeros)[1] == "PDES"                              # PACT never sampled
+    with pytest.raises(ValueError, match="l1_phase"):
+        qs.get_l1_phase(both, "SSSB")

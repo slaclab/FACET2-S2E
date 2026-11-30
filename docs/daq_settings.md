@@ -71,24 +71,25 @@ The corrector defaults differ on purpose: `edit_tao_based_on_experiment_database
 
 ## What is loaded
 
-Each value is the mean over all shots in the scan. If a magnet or phase was the scanned variable, the lattice gets its average value over all steps.
+Each value is the mean over the shots of the DAQ (finite values only: failed reads and NaN shots are skipped). For a scan, pass `step=<n>` to `get_tao_from_experiment()` (or call `select_daq_step(ds, n)` on a `DATASET`) to load the shots of one step. Without it every setting is averaged over all steps, with a warning: for a scan of a phase or a magnet that is a state the machine was never in (BEAMPHYS_19874, an L2 phase scan from −49.1° to −34.1°, averages to −41.5°).
 
 | Group | Lattice elements | DAQ source |
 |---|---|---|
-| Injector RF | `L0AF` phase and voltage, `L0BF` phase and voltage | `KLYS_LI10_31_SFB_PDES` (−20° offset), `KLYS_LI10_31_ADES`, `KLYS_LI10_41_SFB_PDES`, `KLYS_LI10_41_ADES`. Both voltages are then scaled together so the design energy at BX10661 is 125 MeV. |
-| L1 / L2 / L3 phases | All cavities of each linac get one phase | `KLYS_LI11_11_SSSB_PDES`, `LI14_SBST_1_PHAS`, `LI19_SBST_1_PHAS` |
-| L1 / L2 / L3 amplitudes | Not loaded | The gradients are set so the energies are 335 / 4500 / 10000 MeV. |
-| Quadrupoles | Sector 10 (11 quads), sector 11 (11 quads), Q19851 and Q19871, and sector 20 (W-chicane Q1–Q6 including the boost supplies, final focus, spectrometer) | `*_BDES`, `*_BCON`, `*_BACT` |
+| Injector RF | `L0AF` phase and voltage, `L0BF` phase and voltage | `KLYS_LI10_31_SFB_PDES` (−20° offset), `KLYS_LI10_31_ADES`, `KLYS_LI10_41_SFB_PDES`, `KLYS_LI10_41_ADES`. L0A is set to the energy implied by the QA10361/71 fields, and L0B to keep 125 MeV at BX10661. |
+| L1 phase | All L1 cavities | `KLYS_LI11_11_FB_FAST_PACT` and `KLYS_LI11_21_FB_FAST_PACT` (`BSA_List_S11RF`), the phase the L1 fast feedback reports and the live model uses; else `KLYS_LI11_11_SSSB_PDES`, which stays at −18.03° while PACT moves. `l1_phase="PDES"` or a number of degrees overrides it. |
+| L2 / L3 RF | Every klystron's cavities (DAQs from about June 2026, `nonBSA_List_LINAC_SBST` + `L2KLYS` / `L3KLYS`) | Phase = SBST PDES + klystron PDES. Relative voltage = ENLD (extended DAQ, `nonBSA_List_LINAC_ENLD_KPHR`), else AMPL. On/off = on-beam status (ONBEAM10, else TACT), else AMPL > 0. Scaled to 4500 / 10000 MeV. Older DAQs: one phase per linac (`LI14_SBST_1_PHAS`, `LI19_SBST_1_PHAS`) and equal gradients. |
+| L1 amplitude | | The gradient is set so the energy is 335 MeV. |
+| Quadrupoles | Sector 10, sector 11 (to QM11393), Q19851 and Q19871, and sector 20 (W-chicane Q1–Q6 including the boost supplies, final focus, spectrometer) | `*_BDES`, `*_BCON`, `*_BACT` |
+| Linac quadrupoles | Q11401–Q19801 and the BC14 quads (extended DAQ, from 2026-11) | `nonBSA_List_LINAC_QUADS`, `nonBSA_List_S14` (BACT). Without them, Q11401–Q12401 are refit by the L2 virtual match (`l2_match`). |
 | Sextupoles | S1EL, S2EL, S3EL, S3ER, S2ER, S1ER strengths | `LI20_LGPS_*_BACT` |
-| Sextupole movers | X/Y offsets of S1EL, S2EL, S2ER, S1ER (S3 stays at 0) | `SIOC_SYS1_ML00_AO*` (mm) |
+| Sextupole movers | X/Y offsets of S1EL, S2EL, S2ER, S1ER (S3 stays at 0) | `SIOC_SYS1_ML00_AO5x2` (mm). Their zero relative to the beam is unknown, so `get_tao_from_experiment()` replaces them by the emittance tune of both planes when it tracks a beam with the feedback (`bc20_sextupole_tune`). |
 | Correctors | Sector 10 from XC10721 (or from the start with `correctors_from_beg`) and sector 11, scaled by `correctors_coef` | `*COR_*_BDES`, `*COR_*_BCON` |
-| Dipole energies | DL10, BC11, BC20 bends (BC14 stays at 4500 MeV). Used only with `tune_dipoles=True`. | `BEND_*`, `LI20_LGPS_*` |
+| Dipole energies | DL10, BC11, BC14 (extended DAQ, else 4500 MeV), BC20 bends. Used only with `tune_dipoles=True`. | `BEND_*`, `LI20_LGPS_*` |
 
 **Not loaded:**
-- L1/L2/L3 amplitudes;
-- phases of individual klystrons (one phase per linac is used);
-- quadrupoles in sectors 12–18 and most of sector 19 (these are not saved in the DAQ);
+- the quadrupoles of sectors 12–19 with DAQs before 2026-11 (see the L2 virtual match);
 - bend fields (setting `B_FIELD` in Bmad moves every downstream element);
+- whether the L3 energy feedback was on: L3 is always scaled to 10 GeV at BC20 (with `energy_edit_on_beam`, for the tracked beam). A scan run with the feedback off (BEAMPHYS_19874: the BC20 energy drifted by −0.7 %) needs the L3 voltages fixed by hand;
 - laser heater, XTCAV and kickers;
 - the beam distribution.
 

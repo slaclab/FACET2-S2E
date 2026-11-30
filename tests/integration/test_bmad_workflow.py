@@ -643,6 +643,32 @@ class TestGetTaoFromExperiment:
             assert hasattr(tao, "l2_match_result") and tao.daq_linac_quads is None
 
     @pytest.mark.slow
+    def test_daq_branch_step_l1_phase_and_tune_planes(self, tao, s2e_root):
+        """A two-step scan DAQ: step=2 loads the shots of step 2 only; the L1 phase comes from FB_FAST_PACT (missed BSA
+        samples = 0 skipped) when the DAQ has it, else from SSSB_PDES; the BC20 tune fits both planes by default."""
+        ds = make_fake_dataset(tao)
+        sc = ds._data["scalars"]
+        sc["steps"] = np.array([1.0, 2.0])
+        sc["BSA_List_S11RF"]["KLYS_LI11_11_FB_FAST_PACT"] = np.array([-21.0, -25.0])
+        sc["BSA_List_S11RF"]["KLYS_LI11_21_FB_FAST_PACT"] = np.array([-21.0, 0.0])
+        sc["nonBSA_List_S10RF"]["KLYS_LI10_41_SFB_PDES"] = np.array([-15.0, -12.0])
+        tunes = []
+        kw = dict(experiment="TEST", scan_number="1", filepath=s2e_root, run=False, daq_root="/daq", N_in_simple_bunch=100,
+                  moments=[1e-4]*6, n_rf_steps=N_RF_STEPS, l2_match=False, bc20_sextupole_tune=True)
+        with patch.object(exp, "DATASET", lambda *args, **kwargs: ds), patch.object(exp, "trackBeam", lambda *a, **k: None), \
+                patch.object(exp, "tune_bc20_sextupole_offsets", lambda tao, **k: tunes.append(k) or {}):
+            tao = qs.get_tao_from_experiment(**kw, step=2)
+            assert tao.daq_step == 2 and qs.daq_steps(ds) == [2]
+            assert 360*tao.ele_gen_attribs("L0BF")["PHI0"] == pytest.approx(-12.0)      # step 2's value, not the mean
+            assert tao.daq_l1_phase["source"] == "PACT" and tao.daq_l1_phase["phase_deg"] == pytest.approx(-25.0)
+            assert tao.daq_l1_phase["SSSB_PDES"] == pytest.approx(-20.0)
+            assert 360*tao.ele_gen_attribs(matchStringWrapper(tao, "L1")[0])["PHI0"] == pytest.approx(-25.0)
+            assert tunes[-1]["planes"] == "xy"
+            tao = qs.get_tao_from_experiment(**{**kw, "bc20_sextupole_tune": {"planes": "x"}}, l1_phase="PDES")
+            assert 360*tao.ele_gen_attribs(matchStringWrapper(tao, "L1")[0])["PHI0"] == pytest.approx(-20.0)
+            assert tunes[-1]["planes"] == "x"
+
+    @pytest.mark.slow
     def test_feedback_keeps_beam_energy_and_l0a(self, s2e_root):
         """energy=-1 + energy_edit_on_beam: the beam keeps its file energy at L0AFEND and only L0B is scaled
         (scaling L0A and rescaling the beam to the new L0AFEND energy mismatched IMPACT beams to the injector quads)."""

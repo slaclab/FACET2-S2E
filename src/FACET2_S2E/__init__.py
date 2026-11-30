@@ -62,6 +62,9 @@ from .simulators.bmad.experiment import (
     get_l0b_phase,
     get_l0b_ampl,
     get_l0a_energy_from_quads,
+    get_l1_phase,
+    daq_steps,
+    select_daq_step,
     ### Lattice edit functions
     edit_tao_based_on_experiment_database,
     edit_energy_tao_based_on_experiment_database,
@@ -305,6 +308,9 @@ __all__ = [
     'get_l0b_phase',
     'get_l0b_ampl',
     'get_l0a_energy_from_quads',
+    'get_l1_phase',
+    'daq_steps',
+    'select_daq_step',
     ### Lattice edit functions
     'edit_tao_based_on_experiment_database',
     'edit_energy_tao_based_on_experiment_database',
