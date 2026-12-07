@@ -48,7 +48,8 @@ def get_tao_from_experiment(experiment="", scan_number="", date="", start='L0AFE
                             desired_beam_energies_for_the_feedback=None, desired_P0Cs_MeV=[None,None,None,None], grid_size=[32,32,32], lsc_method="slice", csr_method="1_dim", n_bin=32,
                             edited_bunch_energy_at_checkpoints_MeV=[None, None, None, None], beam_edits=True, twiss_match="auto", l0a_energy_MeV="quads", l2_match="auto",
                             daq_sextupole_offsets=True, keep_magnet_fields=True, bc20_sextupole_tune="auto", twiss_match_lattice=True,
-                            n_rf_steps=100, daq_linac_quads=True, rf_amplitude="auto", rf_on_off="auto", step=None, l1_phase="auto"):
+                            n_rf_steps=100, daq_linac_quads=True, rf_amplitude="auto", rf_on_off="auto", step=None, l1_phase="auto",
+                            slc_quad_correction=True):
     '''
     experiment: "BEAMPHYS" is an example.
     scan_number: DAQ scan number. "14438" is an example.
@@ -139,6 +140,8 @@ def get_tao_from_experiment(experiment="", scan_number="", date="", start='L0AFE
     the golden injector Twiss at LI13BEG is then in tao.daq_linac_quads["bmag_LI13BEG"] (TEST_19587: 13.0/2.0; the
     recorded quads did not match the golden beam into L2 on 2026-05-24 either). The same DAQs record the BC14 bends,
     which then set the BC14 dipole energy (else 4500 MeV).
+    slc_quad_correction: if True (default), the SLC quads Q11401-Q13901 are set to their real fields: they carry
+    ~0.2 A less current than the control system displays (operations, 2026-12; slc_quad_real_field), 0.5-5 % less field.
     rf_amplitude, rf_on_off: the L2/L3 klystron amplitude ("ENLD", "AMPL") and on/off rule ("ONBEAM", "AMPL") of
     set_linac_rf_per_klystron; "auto" (default) uses ENLD and the on-beam status (ONBEAM10, else TACT) when the
     extended DAQ has them. Older DAQs: AMPL, and on = AMPL > 0.
@@ -195,7 +198,7 @@ def get_tao_from_experiment(experiment="", scan_number="", date="", start='L0AFE
             tao = edit_tao_based_on_experiment_database(tao, ds, correctors_coef=correctors_coef, correctors_from_beg=correctors_from_beg,
                                                         l0a_energy_MeV=l0a_energy_MeV, sextupole_offsets=daq_sextupole_offsets,
                                                         linac_quads=daq_linac_quads, rf_amplitude=rf_amplitude, rf_on_off=rf_on_off,
-                                                        l1_phase=l1_phase)
+                                                        l1_phase=l1_phase, slc_quad_correction=slc_quad_correction)
             dipoleEnergies_MeV = save_dipole_energies_from_the_DAQ_database(ds)
         tao.daq_step = step
 
@@ -856,15 +859,44 @@ def daq_linac_quad_map(tao, database, readback="BACT"):
     return out
 
 
-def set_daq_linac_quads(tao, database, readback="BACT", max_bact_bdes_difference=(0.05, 0.5)):
+### SLC quads Q11401-Q13901: the real field is below the displayed one (operations, 2026-12)
+# These SLC quads carry less current than the control system shows. On the up-branch IVB polynomial of the SLC
+# database (current [A] vs |integrated field| [kG]; one magnet type, IVBU), the displayed BACT and BDES are the fields
+# of the readback currents IACT and IDES plus 0.244 A (LI11) or 0.183 A (LI12, LI13); LI11:QUAD:501 shows no offset
+# (caget of IVBU, BACT, IACT, BDES, IDES on 2026-12-04). The real field is the one of the readback current, 0.5-5 %
+# below the display (most for the weak LI11/LI12 quads; Q11401 -1.9 %). LI14-LI19 run on bulk supplies with boost
+# trims (IACT is the trim), so they are not included.
+SLC_QUAD_IVBU = (-0.252134, 1.90303, -0.0488697, 0.00965881, -0.00113089, 7.57252e-05, -2.66346e-06, 3.8091e-08)
+SLC_QUAD_IVBU_LI11 = (-0.252134, 1.90393) + SLC_QUAD_IVBU[2:]
+SLC_QUAD_CURRENT_OFFSET_A = {**{f"LI11:QUAD:{n}01": 0.244 for n in (4, 6, 7, 8, 9)}, "LI11:QUAD:501": 0.0,
+                             **{f"LI1{s}:QUAD:{n}01": 0.183 for s in (2, 3) for n in range(2, 10)}}
+
+
+def slc_quad_real_field(device, field_kG, offset_A=None):
+    """Integrated field [kG, sign kept] of an SLC quad of SLC_QUAD_CURRENT_OFFSET_A (device = control-system name,
+    e.g. "LI12:QUAD:201") at the current IVBU(|field|) - offset_A (default: its offset in SLC_QUAD_CURRENT_OFFSET_A)."""
+    off = SLC_QUAD_CURRENT_OFFSET_A[device] if offset_A is None else offset_A
+    p = np.polynomial.Polynomial(SLC_QUAD_IVBU_LI11 if device.startswith("LI11") else SLC_QUAD_IVBU)
+    dp = p.deriv()
+    b = abs(float(field_kG))
+    target, x = p(b) - off, b
+    for _ in range(8):                  # Newton; the polynomial is monotonic over the magnet range
+        x -= (p(x) - target)/dp(x)
+    return float(np.copysign(max(x, 0.0), field_kG))
+
+
+def set_daq_linac_quads(tao, database, readback="BACT", max_bact_bdes_difference=(0.05, 0.5), slc_current_correction=True):
     """Set the quads of daq_linac_quad_map (except those already in bmad_quad_to_pv_map) to their DAQ readbacks
     (BACT, integrated kG; or readback="BDES"). A quad whose BACT and BDES differ by more than
     max(rel*|BDES|, abs kG) is reported and set to `readback` (TEST_19587: LI18 201-501 and the LI19 FODO quads at
     BACT 0.54 kG with BDES 24-36 kG, i.e. off; the others agree to 0.3%).
-    Returns {"set": [quads], "missing": [quads without a finite value], "bact_vs_bdes": {quad: (BACT, BDES)}}.
+    slc_current_correction: set the SLC quads Q11401-Q13901 to their real fields (slc_quad_real_field: ~0.2 A less
+    current than displayed, 0.5-5 % less field).
+    Returns {"set": [quads], "missing": [quads without a finite value], "bact_vs_bdes": {quad: (BACT, BDES)},
+    "slc_corrected": {quad: (displayed, real) [kG]}}.
     """
     rel, absolute = max_bact_bdes_difference
-    done, missing, differ = [], [], {}
+    done, missing, differ, slc = [], [], {}, {}
     tao.cmd("set global lattice_calc_on = F")          # one lattice calculation for all quads
     try:
         for q, (lst, key) in daq_linac_quad_map(tao, database, readback).items():
@@ -878,6 +910,10 @@ def set_daq_linac_quads(tao, database, readback="BACT", max_bact_bdes_difference
             bact, bdes = _daq_mean(database, lst, base + "BACT"), _daq_mean(database, lst, base + "BDES")
             if bact is not None and bdes is not None and abs(bact - bdes) > max(rel*abs(bdes), absolute):
                 differ[q] = (bact, bdes)
+            device = base[:-1].replace("_", ":")
+            if slc_current_correction and device in SLC_QUAD_CURRENT_OFFSET_A:
+                slc[q] = (v, slc_quad_real_field(device, v))
+                v = slc[q][1]
             setQuadkG(tao, q, v)
             done.append(q)
     finally:
@@ -886,19 +922,20 @@ def set_daq_linac_quads(tao, database, readback="BACT", max_bact_bdes_difference
     if differ:
         print(f"Warning: BACT and BDES differ for {len(differ)} linac quads (set to {readback}): "
               f"{ {q: tuple(round(x, 2) for x in v) for q, v in differ.items()} }")
-    return {"set": done, "missing": missing, "bact_vs_bdes": differ}
+    return {"set": done, "missing": missing, "bact_vs_bdes": differ, "slc_corrected": slc}
 
 
 ### Lattice edit functions
 
 def edit_tao_based_on_experiment_database(tao, dataset, correctors_coef=-1/10, correctors_from_beg=False, l0a_energy_MeV="quads",
                                           sextupole_offsets=True, linac_quads=True, rf_amplitude="auto", rf_on_off="auto",
-                                          l1_phase="auto"):
+                                          l1_phase="auto", slc_quad_correction=True):
     '''
     - Bend settings are disabled because setting B_FIELD in BMAD changes the positions of all downstream elements.
     - Correctors may be either all enabled (with correctors_coef != 0), enabled only from the dogleg beginning (correctors_from_beg=False), or turned off (correctors_coef=0).
     - linac_quads: if the DAQ records the linac quads (has_daq_linac_quads, extended DAQ from 2026-11), set them
-      too (set_daq_linac_quads; result in tao.daq_linac_quads, else None).
+      too (set_daq_linac_quads; result in tao.daq_linac_quads, else None). slc_quad_correction: the SLC quads
+      Q11401-Q13901 at their real fields, ~0.2 A below the displayed current (slc_quad_real_field).
     - PVs without a finite value (failed reads) keep the lattice value, with a warning; the injector RF must exist.
     - The RF (and l1_phase, l0a_energy_MeV, rf_amplitude, rf_on_off): see edit_energy_tao_based_on_experiment_database.
     Cavities:
@@ -924,7 +961,8 @@ def edit_tao_based_on_experiment_database(tao, dataset, correctors_coef=-1/10, c
             missing.append(k)
             continue
         setQuadkG(tao, k, quad_integrated_T + boost)
-    tao.daq_linac_quads = set_daq_linac_quads(tao, dataset) if linac_quads and has_daq_linac_quads(dataset) else None
+    tao.daq_linac_quads = (set_daq_linac_quads(tao, dataset, slc_current_correction=slc_quad_correction)
+                           if linac_quads and has_daq_linac_quads(dataset) else None)
 
     # for k, v in bmad_bend_to_pv_map.items():
     #     bend_T = np.mean(dataset._data["scalars"][v[0]][v[1]])*tao.ele_gen_attribs(k)["ANGLE"]/tao.ele_gen_attribs(k)["L"]/0.299792458

@@ -528,8 +528,17 @@ class TestDaqLinacQuads:
         assert set(res["set"]) == set(quads) and res["missing"] == []
         assert list(res["bact_vs_bdes"]) == ["Q19201"] and "Q19201" in capsys.readouterr().out
         assert qs.getQuadkG(tao, "Q19201") == pytest.approx(0.54, rel=1e-9)
-        for q in ("Q11401", "Q12201", "CQ14738", "Q19801"):
+        for q in ("CQ14738", "Q19801"):
             assert qs.getQuadkG(tao, q) == pytest.approx(1.02*before[q], rel=1e-9)
+        # SLC quads Q11401-Q13901: the real field, ~0.2 A below the displayed one (default slc_quad_correction=True)
+        assert len(res["slc_corrected"]) == 22 and "Q14201" not in res["slc_corrected"]
+        for q, dev in (("Q11401", "LI11:QUAD:401"), ("Q12201", "LI12:QUAD:201")):
+            assert res["slc_corrected"][q][0] == pytest.approx(1.02*before[q], rel=1e-6)
+            assert qs.getQuadkG(tao, q) == pytest.approx(exp.slc_quad_real_field(dev, 1.02*before[q]), rel=1e-6)
+            assert abs(qs.getQuadkG(tao, q)) < abs(1.02*before[q])
+        exp.edit_tao_based_on_experiment_database(tao, ds, slc_quad_correction=False)
+        assert tao.daq_linac_quads["slc_corrected"] == {}
+        assert qs.getQuadkG(tao, "Q12201") == pytest.approx(1.02*before["Q12201"], rel=1e-9)
         assert exp.save_dipole_energies_from_the_DAQ_database(ds)[2] == pytest.approx(4505.0)
 
     def test_old_daq_keeps_lattice_quads(self, tao):
@@ -712,7 +721,8 @@ class TestGetTaoFromExperiment:
             tao = qs.get_tao_from_experiment(experiment="TEST", scan_number="1", filepath=s2e_root, run=False, daq_root="/daq",
                                              N_in_simple_bunch=100, moments=[1e-4]*6, n_rf_steps=N_RF_STEPS)
             assert not hasattr(tao, "l2_match_result") and set(tao.daq_linac_quads["set"]) == set(quads)
-            assert qs.getQuadkG(tao, "Q11701") == pytest.approx(1.05*q, rel=1e-6)
+            assert qs.getQuadkG(tao, "Q11701") == pytest.approx(exp.slc_quad_real_field("LI11:QUAD:701", 1.05*q), rel=1e-6)
+            assert len(tao.daq_linac_quads["slc_corrected"]) == 22                # slc_quad_correction=True by default
             assert len(tao.daq_linac_quads["bmag_LI13BEG"]) == 2 and min(tao.daq_linac_quads["bmag_LI13BEG"]) >= 1
             tao = qs.get_tao_from_experiment(experiment="TEST", scan_number="1", filepath=s2e_root, run=False, daq_root="/daq",
                                              N_in_simple_bunch=100, moments=[1e-4]*6, n_rf_steps=N_RF_STEPS,

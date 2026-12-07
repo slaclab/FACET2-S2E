@@ -113,3 +113,19 @@ def test_l1_phase_sources():
     assert exp.l1_phase_from_daq(zeros)[1] == "PDES"                              # PACT never sampled
     with pytest.raises(ValueError, match="l1_phase"):
         qs.get_l1_phase(both, "SSSB")
+
+
+def test_slc_quad_real_field():
+    """SLC quads Q11401-Q13901: the real field is the one of the current IVBU(|displayed|) - offset (0.244 A in LI11,
+    0.183 A in LI12/LI13, 0 for LI11:QUAD:501); the 2026-12-04 caget: LI12:QUAD:201 BACT 3.08395 kG at IACT 5.16875 A."""
+    p = np.polynomial.Polynomial(exp.SLC_QUAD_IVBU)
+    real = exp.slc_quad_real_field("LI12:QUAD:201", 3.08395)
+    assert p(real) == pytest.approx(5.16875, abs=2e-3)                     # the readback current
+    assert real == pytest.approx(2.98, abs=0.01)                            # 3.4 % below the display
+    neg = exp.slc_quad_real_field("LI13:QUAD:901", -8.99399)                # defocusing: sign kept, magnitude reduced
+    assert neg < 0 and abs(neg) < 8.99399
+    assert p(abs(neg)) == pytest.approx(p(8.99399) - 0.183, abs=1e-9)
+    p11 = np.polynomial.Polynomial(exp.SLC_QUAD_IVBU_LI11)
+    assert p11(exp.slc_quad_real_field("LI11:QUAD:401", 7.383)) == pytest.approx(p11(7.383) - 0.244, abs=1e-9)
+    assert exp.slc_quad_real_field("LI11:QUAD:501", -2.83) == pytest.approx(-2.83, abs=1e-12)   # no offset
+    assert len(exp.SLC_QUAD_CURRENT_OFFSET_A) == 22 and "LI14:QUAD:201" not in exp.SLC_QUAD_CURRENT_OFFSET_A
