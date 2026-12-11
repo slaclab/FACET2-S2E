@@ -18,6 +18,9 @@ from ..qpad import run_QPAD
 from .lattice.set_lattice import setLattice
 from .config import loadConfig
 
+# RF steps of L0AF and L0BF in facet2-lattice (f2_elec.lat.bmad); initializeTao(n_rf_steps=...) does not go below it
+L0_N_RF_STEPS = 5000
+
 
 filePathGlobal = None
 
@@ -53,6 +56,7 @@ def initializeTao(
     lsc_method="slice",
     csr_method="1_dim",
     n_bin=32,
+    n_rf_steps=100,
 
     verbose = True,
     
@@ -111,6 +115,15 @@ def initializeTao(
     transverseWakes : bool
         Enable or disable transverse wakefields within linac sections. Impacts the SR wakes in L0, L1, and K
 
+    n_rf_steps : int or None, optional
+        RF steps per accelerating structure (Bmad n_rf_steps) for the lcavities of L1-L3, 100 by default; L0AF and
+        L0BF get the lattice's 5000 (or n_rf_steps if larger). None keeps the lattice's values everywhere: 1000, and
+        5000 in L0 and LI11 (facet2-lattice 2026). Every beam tracking goes through these steps, so with the lattice's
+        values a DAQ load with the energy feedback takes ~25 min instead of ~3-5 min. With Bmad's autoscale (on in
+        FACET2-S2E) the cavities give their set energy gain for any number of steps: for E320_17418, 100 steps gave
+        the same beam up to BEGBC20 as 1000/5000, and Bmad's default of 10 gave a 2% shorter bunch after BC14.
+        Without autoscale and with absolute time tracking, L0B needs ~1000 steps.
+
     IMPACT is disabled in this function! Run it separately if needed.
     
     # All:
@@ -155,6 +168,13 @@ def initializeTao(
             print('-init {:s}/bmad/models/f2_elec/tao.init -noplot'.format(environ['FACET2_LATTICE']))
 
     tao.filePathGlobal = filePathGlobal #Put this into the tao object immediately. Needed early in the initialization
+
+    if n_rf_steps is not None:
+        # L0AF/L0BF get at least the lattice's 5000 steps (they are 2 of the ~270 cavities, so this costs little).
+        # (Tao 2026-08 crashes on "set ele lcavity::*,~L0AF,~L0BF", so they are set afterwards.)
+        tao.cmd(f"set ele lcavity::* n_rf_steps = {int(n_rf_steps)}")
+        for cavity in ("L0AF", "L0BF"):
+            tao.cmd(f"set ele {cavity} n_rf_steps = {max(L0_N_RF_STEPS, int(n_rf_steps))}")
     
     tao.cmd("set beam add_saved_at = DTOTR, XTCAVF, M2EX, PR10571, PR10711, CN2069, YCWIGE") #The beam is saved at all MARKER elements already; this list just supplements
 
